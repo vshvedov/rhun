@@ -2432,6 +2432,8 @@ g_commands:
     COMMAND debug_open_configurations, "Debug: Open Launch Configurations", cmd_debug_open_configurations, ""
     COMMAND debug_select_configuration, "Debug: Select Configuration", cmd_debug_select_configuration, ""
     COMMAND debug_add_configuration, "Debug: Add Configuration", cmd_debug_add_configuration, ""
+    COMMAND debug_edit_configurations, "Debug: Edit Configurations", cmd_debug_edit_configurations, ""
+    COMMAND debug_new_configuration, "Debug: New Configuration", cmd_debug_new_configuration, ""
     # testing (testview.s)
     COMMAND testing, "Testing", cmd_testing, ""
     COMMAND test_run_all, "Run All Tests", cmd_test_run_all, ""

@@ -2,6 +2,7 @@
 """launch.ini's questions (docs/guide.md "Debugging"): ${ask:PROMPT} asks for text, ${pick:PROMPT|A|B}
 offers a list, ${process} lists the running processes; the launch starts once every question of
 the configuration is answered, and Escape abandons it."""
+import json
 import os
 import unittest
 import debughost
@@ -50,6 +51,29 @@ class Questions(debughost.DebugHost):
         self.assertEqual(sum(1 for l in out if l.startswith('prompt=Port number')), 1, out)
         self.assertEqual(self.args_sent()['port'], '1')
 
+    ENVS = ('\n[env: Local]\nAPI_URL = http://localhost:3000\nTOKEN = local-${projectName}\n\n'
+            '[env: Staging]\nAPI_URL = https://staging.shop.test\nTOKEN = s3cret\n')
+
+    def test_environment_variables_by_name_and_in_the_process_env(self):
+        self.ini('url = ${API_URL}/v1\nenv.TOKEN = mine\n' + self.ENVS)
+        self.run_editor(['debug-env Local', 'debug-start Run', 'dialog yes', 'wait-debug ended',
+                         'debug-env Staging', 'debug-start Run', 'dialog yes', 'wait-debug ended'])
+        sent = [json.loads(l[5:]) for l in self.dap_log() if l.startswith('ARGS ')]
+        self.assertEqual([a['url'] for a in sent], ['http://localhost:3000/v1', 'https://staging.shop.test/v1'])
+        self.assertEqual(sent[0]['env']['API_URL'], 'http://localhost:3000')   # also the program's environment
+        self.assertEqual(sent[0]['env']['TOKEN'], 'mine')                      # the configuration's own wins
+        self.assertEqual(sent[1]['env']['API_URL'], 'https://staging.shop.test')
+
+    def test_no_environment_leaves_the_name_unknown(self):
+        self.ini('url = ${API_URL}\n' + self.ENVS)
+        self.run_editor(['debug-env', 'debug-start Run', 'wait 300'])
+        self.assertIsNone(self.args_sent())                                    # an unknown variable: not started
+
+    def test_environment_is_remembered_for_the_project(self):
+        self.ini('url = ${API_URL}\n' + self.ENVS)
+        self.run_editor(['debug-env Staging'])
+        self.run_editor(['debug-start Run', 'dialog yes', 'wait-debug ended'])
+        self.assertEqual(self.args_sent()['url'], 'https://staging.shop.test')
 
 if __name__ == '__main__':
     unittest.main()

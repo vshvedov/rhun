@@ -65,6 +65,35 @@ g_lc_before: .zero SB_SIZE      # before, after, server, compound values (NUL-te
 g_lc_after: .zero SB_SIZE
 g_lc_server: .zero SB_SIZE
 g_lc_compound: .zero SB_SIZE
+.globl g_lc_envfile, g_lc_bfails
+g_lc_envfile: .zero SB_SIZE     # envFile: a .env file whose variables the launch gets (env.NAME wins)
+g_lc_bfails: .zero SB_SIZE      # beforeFails: ask (the default), stop or launch
+.globl g_lc_logfile
+g_lc_logfile: .zero SB_SIZE     # logFile: where the program's output is appended (a full path once
+                                # prepared, NUL-terminated)
+envtext: .zero SB_SIZE          # env_file_load: the variable's key being set
+# a launch.ini task (dcfg_task): its program for term_run
+.globl g_lt_pgm, g_lt_title, g_lt_cmd
+.p2align 3
+g_lt_pgm: .zero PGM_SIZE
+g_lt_title: .zero SB_SIZE       # its name (NUL-terminated)
+.globl g_env_active
+g_env_active: .zero SB_SIZE     # the active environment's name (NUL-terminated)
+envval: .zero SB_SIZE           # env_active_load: a value, its variables replaced
+env_proj: .quad 0               # the project g_env_active was read for
+env_depth: .long 0              # dcfg_env_var inside a value: no environment variables there
+g_lt_cmd: .zero SB_SIZE         # its command as written (NUL-terminated): the approval shows it
+lt_args: .zero SB_SIZE
+lt_cwd: .zero SB_SIZE
+lt_envraw: .zero SB_SIZE        # "NAME\0value\0" per env.NAME line
+lt_text: .zero SB_SIZE          # the argv and env strings, each with its NUL
+lt_offs: .zero SB_SIZE          # their offsets (u64): the argv's
+lt_eoffs: .zero SB_SIZE         # and the env's
+lt_cwdabs: .zero SB_SIZE
+lt_ptrs: .zero 8 * 72
+lt_eptrs: .zero 8 * 72
+lt_kind: .long 0                # 0 shell, 1 node, 2 python
+lt_found: .long 0
 
 .text
 
@@ -572,11 +601,60 @@ FN dcfg_names
     jmp 1b
 9:  EPILOGUE
 
+# dcfg_env_names(sb): each environment's name ([env: NAME] with a variable), a LF after each
+FN dcfg_env_names
+    PROLOGUE
+    mov rbx, rdi
+    call dcfg_read
+    test eax, eax
+    jz 9f
+    xor r12d, r12d
+    lea rdi, [rip + it]
+    mov rsi, [rip + lini]
+    mov rdx, [rip + lini_len]
+    call ini_init
+1:  lea rdi, [rip + it]
+    call ini_next
+    test eax, eax
+    jz 9f
+    mov rax, [rip + it + INI_sec]
+    test rax, rax
+    jz 1b
+    cmp rax, r12
+    je 1b
+    mov r12, rax
+    mov rsi, [rip + it + INI_seclen]
+    cmp rsi, 6
+    jb 1b
+    cmp dword ptr [rax], 0x3a766e65
+    jne 1b
+    cmp byte ptr [rax + 4], ' '
+    jne 1b
+    mov rdi, rbx
+    lea rsi, [rax + 5]
+    mov rdx, [rip + it + INI_seclen]
+    sub rdx, 5
+    call sb_push
+    mov rdi, rbx
+    mov esi, 10
+    call sb_push_byte
+    jmp 1b
+9:  EPILOGUE
+
 # section_hidden(name ptr, len) -> eax 1 when the section says hidden = yes
 section_hidden:
     PROLOGUE 64
     mov r12, rdi
     mov r13, rsi
+    mov eax, 1                  # an environment ([env: NAME]) is no configuration
+    cmp r13, 5
+    jb 69f
+    cmp dword ptr [r12], 0x3a766e65
+    jne 69f
+    cmp byte ptr [r12 + 4], ' '
+    jne 69f
+    EPILOGUE
+69:
     lea rdi, [rsp]
     mov rsi, [rip + lini]
     mov rdx, [rip + lini_len]
@@ -592,6 +670,11 @@ section_hidden:
     call str_eq
     test eax, eax
     jz 1b
+    lea rdi, [rsp]              # a task (task = shell | node | python) is no configuration
+    lea rsi, [rip + .Lk_task]
+    call ini_key_is
+    test eax, eax
+    jnz 7f
     lea rdi, [rsp]
     lea rsi, [rip + .Lk_hidden]
     call ini_key_is
@@ -601,7 +684,205 @@ section_hidden:
     mov rsi, [rsp + INI_vallen]
     call parse_bool
     EPILOGUE
+7:  mov eax, 1
+    EPILOGUE
 8:  xor eax, eax
+    EPILOGUE
+
+# ---------------- environments: [env: NAME] sections, one active (as Postman's) ----------------
+
+# dcfg_env_active() -> rax the active environment's name (NUL-terminated, "" none): kept in the
+#   project's state (PROJECT.env next to its session), read again for another project
+FN dcfg_env_active
+    PROLOGUE
+    mov rax, [rip + g_project]
+    cmp rax, [rip + env_proj]
+    je 8f
+    mov [rip + env_proj], rax
+    lea rdi, [rip + g_env_active]
+    call sb_clear
+    lea rdi, [rip + .Lenv_suffix]
+    call session_project_file
+    test rax, rax
+    jz 7f
+    mov rdi, rax
+    mov esi, 4096
+    call file_read_limited
+    test rax, rax
+    jz 7f
+    mov rbx, rax
+    mov r12, rdx
+1:  test r12, r12               # one line, without its line break
+    jz 2f
+    movzx eax, byte ptr [rbx + r12 - 1]
+    cmp eax, ' '
+    ja 2f
+    dec r12
+    jmp 1b
+2:  lea rdi, [rip + g_env_active]
+    mov rsi, rbx
+    mov rdx, r12
+    call sb_set
+    mov rdi, rbx
+    call mem_free
+7:  lea rdi, [rip + g_env_active]
+    xor esi, esi
+    call sb_push_byte
+    dec qword ptr [rip + g_env_active + SB_len]
+8:  mov rax, [rip + g_env_active + SB_ptr]
+    test rax, rax
+    jnz 9f
+    lea rax, [rip + .Lenv_none]
+9:  EPILOGUE
+
+# dcfg_env_set(name ptr, len): that environment the active one (len 0: none), kept in the state
+FN dcfg_env_set
+    PROLOGUE
+    mov r12, rdi
+    mov r13, rsi
+    call dcfg_env_active        # loaded for this project first
+    lea rdi, [rip + g_env_active]
+    mov rsi, r12
+    mov rdx, r13
+    call sb_set
+    lea rdi, [rip + g_env_active]
+    xor esi, esi
+    call sb_push_byte
+    dec qword ptr [rip + g_env_active + SB_len]
+    lea rdi, [rip + .Lenv_suffix]
+    call session_project_file
+    test rax, rax
+    jz 9f
+    mov rdi, rax
+    mov rsi, [rip + g_env_active + SB_ptr]
+    mov rdx, [rip + g_env_active + SB_len]
+    call file_write_all
+9:  mov dword ptr [rip + g_dirty], 1
+    EPILOGUE
+
+# env_section(it*) -> eax 1 when the section it is in is "env: ACTIVE"
+env_section:
+    PROLOGUE
+    mov rbx, rdi
+    mov rdi, [rbx + INI_sec]
+    mov rsi, [rbx + INI_seclen]
+    xor eax, eax
+    cmp rsi, 5
+    jb 9f
+    cmp dword ptr [rdi], 0x3a766e65     # "env:"
+    jne 9f
+    cmp byte ptr [rdi + 4], ' '
+    jne 9f
+    add rdi, 5
+    sub rsi, 5
+    mov rdx, [rip + g_env_active + SB_ptr]
+    mov rcx, [rip + g_env_active + SB_len]
+    test rcx, rcx
+    jz 9f
+    call str_eq
+9:  EPILOGUE
+
+# dcfg_env_var(name ptr, len, out sb) -> eax 1 with the active environment's NAME appended (its own
+#   variables replaced; one environment variable inside another is not), 0 when it has none
+FN dcfg_env_var
+    PROLOGUE 64
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    xor r15d, r15d
+    cmp dword ptr [rip + env_depth], 0
+    jne 8f
+    call dcfg_env_active
+    cmp qword ptr [rip + g_env_active + SB_len], 0
+    je 8f
+    call dcfg_read
+    test eax, eax
+    jz 8f
+    lea rdi, [rsp]
+    mov rsi, [rip + lini]
+    mov rdx, [rip + lini_len]
+    call ini_init
+1:  lea rdi, [rsp]
+    call ini_next
+    test eax, eax
+    jz 8f
+    lea rdi, [rsp]
+    call env_section
+    test eax, eax
+    jz 1b
+    mov rdi, [rsp + INI_key]
+    mov rsi, [rsp + INI_keylen]
+    mov rdx, r12
+    mov rcx, r13
+    call str_eq
+    test eax, eax
+    jz 1b
+    inc dword ptr [rip + env_depth]
+    mov rdi, [rsp + INI_val]
+    mov rsi, [rsp + INI_vallen]
+    mov rdx, r14
+    xor ecx, ecx
+    call dcfg_subst_keep
+    dec dword ptr [rip + env_depth]
+    mov r15d, 1
+8:  mov eax, r15d
+    EPILOGUE
+
+# env_active_load() -> eax 1: the active environment's variables as env.NAME, under the section's own
+#   env.NAME (an .env file's come after, under both), 0 with g_dcfg_err when a value does not resolve
+env_active_load:
+    PROLOGUE 64
+    call dcfg_env_active
+    cmp qword ptr [rip + g_env_active + SB_len], 0
+    je 9f
+    lea rdi, [rsp]
+    mov rsi, [rip + lini]
+    mov rdx, [rip + lini_len]
+    call ini_init
+1:  lea rdi, [rsp]
+    call ini_next
+    test eax, eax
+    jz 9f
+    lea rdi, [rsp]
+    call env_section
+    test eax, eax
+    jz 1b
+    lea rdi, [rip + envtext]    # "env.NAME"
+    call sb_clear
+    lea rdi, [rip + envtext]
+    lea rsi, [rip + .Lenv_dot]
+    call sb_push_cstr
+    lea rdi, [rip + envtext]
+    mov rsi, [rsp + INI_key]
+    mov rdx, [rsp + INI_keylen]
+    call sb_push
+    mov rdi, [rip + envtext + SB_ptr]
+    mov rsi, [rip + envtext + SB_len]
+    call cn_find
+    test eax, eax
+    jns 1b
+    lea rdi, [rip + envval]
+    call sb_clear
+    inc dword ptr [rip + env_depth]
+    mov rdi, [rsp + INI_val]
+    mov rsi, [rsp + INI_vallen]
+    lea rdx, [rip + envval]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    dec dword ptr [rip + env_depth]
+    test eax, eax
+    jz 7f
+    mov rdi, [rip + envtext + SB_ptr]
+    mov rsi, [rip + envtext + SB_len]
+    mov edx, 1
+    mov ecx, 's'
+    mov r8, [rip + envval + SB_ptr]
+    mov r9, [rip + envval + SB_len]
+    call cn_set
+    jmp 1b
+7:  xor eax, eax
+    EPILOGUE
+9:  mov eax, 1
     EPILOGUE
 
 # sb_z(sb) -> its bytes, NUL-terminated (the length is unchanged)
@@ -662,6 +943,12 @@ FN dcfg_prepare
     lea rdi, [rip + g_lc_server]
     call sb_clear
     lea rdi, [rip + g_lc_compound]
+    call sb_clear
+    lea rdi, [rip + g_lc_envfile]
+    call sb_clear
+    lea rdi, [rip + g_lc_bfails]
+    call sb_clear
+    lea rdi, [rip + g_lc_logfile]
     call sb_clear
     call cn_reset
     call dcfg_read
@@ -862,6 +1149,15 @@ FN dcfg_prepare
     jz .Ldp_fail
     jmp 4b
 5:  mov dword ptr [rip + cur_line], 0
+    call env_active_load        # the active environment's variables, under the section's own
+    test eax, eax
+    jz .Ldp_fail
+    call env_file_load          # envFile: its variables, under the ones the section names
+    test eax, eax
+    jz .Ldp_fail
+    call log_file_resolve       # logFile: variables replaced, inside the project when relative
+    test eax, eax
+    jz .Ldp_fail
     lea rdi, [rip + g_lc_json]
     call jw_begin
     lea rdi, [rip + g_lc_json]
@@ -1522,8 +1818,8 @@ subst_one:
     mov rsi, rax
     call sb_push
     jmp .Lso_ok
-20: # ${ask:PROMPT}, ${pick:PROMPT|A|B}, ${process}: the user's answer (debugask.s), else the
-    # launch stops here and asks
+20: # ${ask:PROMPT}, ${pick:PROMPT|A|B}, ${process}: the user's answer
+    # (debugask.s), else the launch stops here and asks
     mov rdi, r12
     mov rsi, r13
     mov rdx, rbx
@@ -1542,7 +1838,7 @@ subst_one:
     lea r14, [rip + file_vars]
 21: mov rdi, [r14]
     test rdi, rdi
-    jz .Lso_unknown
+    jz .Lso_envvar
     call var_is
     jnz 22f
     add r14, 16
@@ -1652,6 +1948,13 @@ subst_one:
     call cstr_copy
     xor eax, eax
     EPILOGUE
+.Lso_envvar:                    # the active environment's variable (Postman's {{NAME}})
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, rbx
+    call dcfg_env_var
+    test eax, eax
+    jnz .Lso_ok
 .Lso_unknown:
     call err_line
     mov rdi, rax
@@ -2231,6 +2534,576 @@ cn_count:
 8:  xor eax, eax
     EPILOGUE
 
+# dcfg_task(name cstr) -> eax 1 with g_lt_pgm the program of launch.ini's task of that name (a section
+#   with task = shell | node | python), 0 when there is none, -1 with g_dcfg_err. shell: /bin/sh -c
+#   "COMMAND ARGS"; node: node COMMAND ARGS...; python: the project's .venv/bin/python (else python3)
+#   COMMAND ARGS...; its cwd (else the project) and env.NAME lines; variables replaced
+FN dcfg_task
+    PROLOGUE 80
+    mov r12, rdi
+    mov rdi, r12
+    call strlen
+    mov r13, rax
+    call dcfg_read
+    test eax, eax
+    jz 80f
+    lea rdi, [rip + g_lt_title]
+    mov rsi, r12
+    mov rdx, r13
+    call sb_set
+    lea rdi, [rip + g_lt_cmd]
+    call sb_clear
+    lea rdi, [rip + lt_args]
+    call sb_clear
+    lea rdi, [rip + lt_cwd]
+    call sb_clear
+    lea rdi, [rip + lt_envraw]
+    call sb_clear
+    mov dword ptr [rip + lt_kind], 0
+    mov dword ptr [rip + lt_found], 0
+    lea rdi, [rsp]
+    mov rsi, [rip + lini]
+    mov rdx, [rip + lini_len]
+    call ini_init
+1:  lea rdi, [rsp]
+    call ini_next
+    test eax, eax
+    jz 3f
+    mov rdi, [rsp + INI_sec]
+    mov rsi, [rsp + INI_seclen]
+    mov rdx, r12
+    mov rcx, r13
+    call str_eq
+    test eax, eax
+    jz 1b
+    lea rdi, [rsp]
+    lea rsi, [rip + .Lk_task]
+    call ini_key_is
+    test eax, eax
+    jz 11f
+    mov dword ptr [rip + lt_found], 1
+    mov rdi, [rsp + INI_val]
+    mov rsi, [rsp + INI_vallen]
+    lea rdx, [rip + .Lw_node]
+    call str_eq_cstr
+    test eax, eax
+    jz 101f
+    mov dword ptr [rip + lt_kind], 1
+    jmp 1b
+101: mov rdi, [rsp + INI_val]
+    mov rsi, [rsp + INI_vallen]
+    lea rdx, [rip + .Lw_python]
+    call str_eq_cstr
+    test eax, eax
+    jz 1b
+    mov dword ptr [rip + lt_kind], 2
+    jmp 1b
+11: lea rdi, [rsp]
+    lea rsi, [rip + .Lk_command]
+    call ini_key_is
+    test eax, eax
+    jz 12f
+    lea rdi, [rip + g_lt_cmd]
+    mov rsi, [rsp + INI_val]
+    mov rdx, [rsp + INI_vallen]
+    call sb_set
+    jmp 1b
+12: lea rdi, [rsp]
+    lea rsi, [rip + .Lk_args]
+    call ini_key_is
+    test eax, eax
+    jz 13f
+    cmp qword ptr [rip + lt_args + SB_len], 0
+    je 121f
+    lea rdi, [rip + lt_args]
+    mov esi, ' '
+    call sb_push_byte
+121: lea rdi, [rip + lt_args]
+    mov rsi, [rsp + INI_val]
+    mov rdx, [rsp + INI_vallen]
+    call sb_push
+    jmp 1b
+13: lea rdi, [rsp]
+    lea rsi, [rip + .Lk_cwd2]
+    call ini_key_is
+    test eax, eax
+    jz 14f
+    lea rdi, [rip + lt_cwd]
+    mov rsi, [rsp + INI_val]
+    mov rdx, [rsp + INI_vallen]
+    call sb_set
+    jmp 1b
+14: mov rax, [rsp + INI_key]    # env.NAME
+    cmp qword ptr [rsp + INI_keylen], 5
+    jb 1b
+    cmp dword ptr [rax], 0x2e766e65
+    jne 1b
+    lea rdi, [rip + lt_envraw]
+    lea rsi, [rax + 4]
+    mov rdx, [rsp + INI_keylen]
+    sub rdx, 4
+    call sb_push
+    lea rdi, [rip + lt_envraw]
+    xor esi, esi
+    call sb_push_byte
+    lea rdi, [rip + lt_envraw]
+    mov rsi, [rsp + INI_val]
+    mov rdx, [rsp + INI_vallen]
+    call sb_push
+    lea rdi, [rip + lt_envraw]
+    xor esi, esi
+    call sb_push_byte
+    jmp 1b
+3:  cmp dword ptr [rip + lt_found], 0
+    je 80f
+    cmp qword ptr [rip + g_lt_cmd + SB_len], 0
+    jne 31f
+    lea rdi, [rip + .Lm_nocommand]
+    call err_set
+    jmp 81f
+31: lea rdi, [rip + lt_text]
+    call sb_clear
+    lea rdi, [rip + lt_offs]
+    call sb_clear
+    lea rdi, [rip + lt_eoffs]
+    call sb_clear
+    mov eax, [rip + lt_kind]
+    test eax, eax
+    jnz 4f
+    # shell: /bin/sh -c "COMMAND ARGS"
+    lea rdi, [rip + .Lw_sh]
+    call lt_argc
+    lea rdi, [rip + .Lw_dashc]
+    call lt_argc
+    lea rdi, [rip + lt_cwdabs]  # (scratch) the command, then its arguments
+    mov rsi, [rip + g_lt_cmd + SB_ptr]
+    mov rdx, [rip + g_lt_cmd + SB_len]
+    call sb_set
+    cmp qword ptr [rip + lt_args + SB_len], 0
+    je 32f
+    lea rdi, [rip + lt_cwdabs]
+    mov esi, ' '
+    call sb_push_byte
+    lea rdi, [rip + lt_cwdabs]
+    mov rsi, [rip + lt_args + SB_ptr]
+    mov rdx, [rip + lt_args + SB_len]
+    call sb_push
+32: mov rdi, [rip + lt_cwdabs + SB_ptr]
+    mov rsi, [rip + lt_cwdabs + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 81f
+    mov rdi, [rip + valb + SB_ptr]
+    mov rsi, [rip + valb + SB_len]
+    call lt_arg
+    jmp 5f
+4:  cmp eax, 1                  # node, or python: the interpreter
+    jne 41f
+    lea rdi, [rip + .Lw_node]
+    call lt_argc
+    jmp 42f
+41: lea rdi, [rip + lt_cwdabs]  # the project's .venv/bin/python when it has one
+    mov rsi, [rip + g_project]
+    test rsi, rsi
+    jz 411f
+    call sb_set_cstr_cfg
+    lea rdi, [rip + lt_cwdabs]
+    lea rsi, [rip + .Lw_venvpy]
+    call sb_push_cstr
+    lea rdi, [rip + lt_cwdabs]
+    call sb_z
+    mov rdi, rax
+    call vfs_stat
+    test rax, rax
+    jnz 411f
+    mov rdi, [rip + lt_cwdabs + SB_ptr]
+    mov rsi, [rip + lt_cwdabs + SB_len]
+    call lt_arg
+    jmp 42f
+411: lea rdi, [rip + .Lw_python3]
+    call lt_argc
+42: mov rdi, [rip + g_lt_cmd + SB_ptr]  # the script
+    mov rsi, [rip + g_lt_cmd + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 81f
+    mov rdi, [rip + valb + SB_ptr]
+    mov rsi, [rip + valb + SB_len]
+    call lt_arg
+    cmp qword ptr [rip + lt_args + SB_len], 0   # its arguments, word by word
+    je 5f
+    mov rdi, [rip + lt_args + SB_ptr]
+    mov rsi, [rip + lt_args + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 81f
+    mov rdi, [rip + valb + SB_ptr]
+    mov rsi, [rip + valb + SB_len]
+    call split_words
+    test eax, eax
+    jle 5f
+    mov r14d, eax
+    mov r15, [rip + wordb + SB_ptr]
+43: test r14d, r14d
+    jz 5f
+    mov rdi, r15
+    call strlen
+    mov rbx, rax
+    mov rdi, r15
+    mov rsi, rax
+    call lt_arg
+    lea r15, [r15 + rbx + 1]
+    dec r14d
+    jmp 43b
+5:  # the env: NAME=value, the value's variables replaced
+    mov r14, [rip + lt_envraw + SB_ptr]
+    mov r15, r14
+    add r15, [rip + lt_envraw + SB_len]
+51: cmp r14, r15
+    jae 6f
+    mov rdi, r14
+    call strlen
+    lea rbx, [r14 + rax + 1]    # the value
+    mov [rsp + INI_SIZE], r14
+    mov rdi, rbx
+    call strlen
+    mov [rsp + INI_SIZE + 8], rax
+    mov rdi, rbx
+    mov rsi, rax
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 81f
+    mov rax, [rip + lt_text + SB_len]
+    lea rdi, [rip + lt_eoffs]
+    push rax
+    push rax
+    mov esi, 8
+    call vec_push_lt
+    pop rcx
+    pop rcx
+    mov [rax], rcx
+    lea rdi, [rip + lt_text]
+    mov rsi, [rsp + INI_SIZE]
+    call sb_push_cstr
+    lea rdi, [rip + lt_text]
+    mov esi, '='
+    call sb_push_byte
+    lea rdi, [rip + lt_text]
+    mov rsi, [rip + valb + SB_ptr]
+    mov rdx, [rip + valb + SB_len]
+    call sb_push
+    lea rdi, [rip + lt_text]
+    xor esi, esi
+    call sb_push_byte
+    mov rax, [rsp + INI_SIZE + 8]
+    lea r14, [rbx + rax + 1]
+    jmp 51b
+6:  # the cwd
+    mov qword ptr [rip + g_lt_pgm + PGM_cwd], 0
+    cmp qword ptr [rip + lt_cwd + SB_len], 0
+    je 61f
+    mov rdi, [rip + lt_cwd + SB_ptr]
+    mov rsi, [rip + lt_cwd + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 81f
+    lea rdi, [rip + lt_cwdabs]
+    mov rsi, [rip + valb + SB_ptr]
+    mov rdx, [rip + valb + SB_len]
+    call dcfg_path
+    lea rdi, [rip + lt_cwdabs]
+    call sb_z
+    mov [rip + g_lt_pgm + PGM_cwd], rax
+61: # the lists: offsets to pointers now that the text stops growing
+    mov rcx, [rip + lt_offs + SB_len]
+    shr rcx, 3
+    cmp rcx, 70
+    jbe 62f
+    mov ecx, 70
+62: xor edx, edx
+    lea r8, [rip + lt_ptrs]
+63: cmp rdx, rcx
+    jae 64f
+    mov rax, [rip + lt_offs + SB_ptr]
+    mov rax, [rax + rdx*8]
+    add rax, [rip + lt_text + SB_ptr]
+    mov [r8 + rdx*8], rax
+    inc rdx
+    jmp 63b
+64: mov qword ptr [r8 + rdx*8], 0
+    mov [rip + g_lt_pgm + PGM_argv], r8
+    mov rcx, [rip + lt_eoffs + SB_len]
+    shr rcx, 3
+    cmp rcx, 70
+    jbe 65f
+    mov ecx, 70
+65: xor edx, edx
+    lea r8, [rip + lt_eptrs]
+66: cmp rdx, rcx
+    jae 67f
+    mov rax, [rip + lt_eoffs + SB_ptr]
+    mov rax, [rax + rdx*8]
+    add rax, [rip + lt_text + SB_ptr]
+    mov [r8 + rdx*8], rax
+    inc rdx
+    jmp 66b
+67: mov qword ptr [r8 + rdx*8], 0
+    xor eax, eax
+    test rdx, rdx
+    jz 68f
+    mov rax, r8
+68: mov [rip + g_lt_pgm + PGM_sets], rax
+    mov qword ptr [rip + g_lt_pgm + PGM_unsets], 0
+    lea rdi, [rip + g_lt_cmd]
+    call sb_z
+    lea rdi, [rip + g_lt_title]
+    call sb_z
+    mov eax, 1
+    EPILOGUE
+80: xor eax, eax
+    EPILOGUE
+81: mov eax, -1
+    EPILOGUE
+
+# lt_argc(cstr) / lt_arg(ptr, len): an argv word into lt_text (its offset into lt_offs)
+lt_argc:
+    push rdi
+    call strlen
+    mov rsi, rax
+    pop rdi
+lt_arg:
+    PROLOGUE
+    mov r12, rdi
+    mov r13, rsi
+    mov rbx, [rip + lt_text + SB_len]
+    lea rdi, [rip + lt_offs]
+    mov esi, 8
+    call vec_push_lt
+    mov [rax], rbx
+    lea rdi, [rip + lt_text]
+    mov rsi, r12
+    mov rdx, r13
+    call sb_push
+    lea rdi, [rip + lt_text]
+    xor esi, esi
+    call sb_push_byte
+    EPILOGUE
+
+# vec_push_lt(SB used as an array, size) -> rax room for one more element at its end
+vec_push_lt:
+    PROLOGUE
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, [rbx + SB_len]
+1:  test r12, r12
+    jz 2f
+    mov rdi, rbx
+    xor esi, esi
+    call sb_push_byte
+    dec r12
+    jmp 1b
+2:  mov rax, [rbx + SB_ptr]
+    add rax, r13
+    EPILOGUE
+
+# sb_set_cstr_cfg(sb, cstr)
+sb_set_cstr_cfg:
+    PROLOGUE
+    mov rbx, rdi
+    mov r12, rsi
+    call sb_clear
+    mov rdi, rbx
+    mov rsi, r12
+    call sb_push_cstr
+    EPILOGUE
+
+# log_file_resolve() -> eax 1, 0 with g_dcfg_err: g_lc_logfile as a full path (NUL-terminated)
+log_file_resolve:
+    PROLOGUE
+    mov eax, 1
+    cmp qword ptr [rip + g_lc_logfile + SB_len], 0
+    je 9f
+    mov rdi, [rip + g_lc_logfile + SB_ptr]
+    mov rsi, [rip + g_lc_logfile + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 9f
+    lea rdi, [rip + pathb]
+    mov rsi, [rip + valb + SB_ptr]
+    mov rdx, [rip + valb + SB_len]
+    call dcfg_path
+    lea rdi, [rip + g_lc_logfile]
+    mov rsi, [rip + pathb + SB_ptr]
+    mov rdx, [rip + pathb + SB_len]
+    call sb_set
+    lea rdi, [rip + g_lc_logfile]
+    xor esi, esi
+    call sb_push_byte
+    dec qword ptr [rip + g_lc_logfile + SB_len]
+    mov eax, 1
+9:  EPILOGUE
+
+# env_file_load() -> eax 1, 0 with g_dcfg_err: envFile's .env file (variables replaced, a relative path
+#   inside the project) gives env.NAME for each NAME=value line the section has no env.NAME for;
+#   blank lines and # comments are passed over, "export " before a name and quotes around a value go
+env_file_load:
+    PROLOGUE 32
+    mov eax, 1
+    cmp qword ptr [rip + g_lc_envfile + SB_len], 0
+    je 9f
+    mov rdi, [rip + g_lc_envfile + SB_ptr]
+    mov rsi, [rip + g_lc_envfile + SB_len]
+    lea rdx, [rip + valb]
+    xor ecx, ecx
+    call dcfg_subst_keep
+    test eax, eax
+    jz 9f
+    lea rdi, [rip + pathb]
+    mov rsi, [rip + valb + SB_ptr]
+    mov rdx, [rip + valb + SB_len]
+    call dcfg_path
+    lea rdi, [rip + pathb]
+    xor esi, esi
+    call sb_push_byte
+    dec qword ptr [rip + pathb + SB_len]
+    mov rdi, [rip + pathb + SB_ptr]
+    mov esi, 1048576
+    call vfs_read_limited
+    test rax, rax
+    jnz 1f
+    lea rdi, [rip + .Lm_envfile]
+    call err_set
+    lea rdi, [rip + g_dcfg_err]
+    call strlen
+    lea rdi, [rip + g_dcfg_err]
+    add rdi, rax
+    mov rsi, [rip + pathb + SB_ptr]
+    mov rdx, [rip + pathb + SB_len]
+    call err_addn
+    mov byte ptr [rax], 0
+    xor eax, eax
+    jmp 9f
+1:  mov [rsp], rax
+    mov r12, rax
+    lea r13, [rax + rdx]
+2:  cmp r12, r13
+    jae 8f
+    mov r14, r12                # the line's end
+3:  cmp r14, r13
+    jae 4f
+    cmp byte ptr [r14], 10
+    je 4f
+    inc r14
+    jmp 3b
+4:  mov rbx, r12                # the name: after spaces and "export "
+41: cmp rbx, r14
+    jae 7f
+    movzx eax, byte ptr [rbx]
+    cmp eax, ' '
+    je 42f
+    cmp eax, 9
+    jne 43f
+42: inc rbx
+    jmp 41b
+43: cmp eax, '#'
+    je 7f
+    lea rax, [rbx + 7]
+    cmp rax, r14
+    ja 44f
+    cmp dword ptr [rbx], 0x6f707865     # "expo"
+    jne 44f
+    cmp word ptr [rbx + 4], 0x7472      # "rt"
+    jne 44f
+    cmp byte ptr [rbx + 6], ' '
+    jne 44f
+    add rbx, 7
+    jmp 41b
+44: mov r15, rbx                # the =
+45: cmp r15, r14
+    jae 7f
+    cmp byte ptr [r15], '='
+    je 46f
+    inc r15
+    jmp 45b
+46: lea rdi, [rip + envtext]    # "env.NAME"
+    call sb_clear
+    lea rdi, [rip + envtext]
+    lea rsi, [rip + .Lenv_dot]
+    call sb_push_cstr
+    mov rdx, r15
+461: cmp rdx, rbx               # the name without trailing spaces
+    jbe 462f
+    cmp byte ptr [rdx - 1], ' '
+    jne 462f
+    dec rdx
+    jmp 461b
+462: sub rdx, rbx
+    jz 7f
+    lea rdi, [rip + envtext]
+    mov rsi, rbx
+    call sb_push
+    mov rdi, [rip + envtext + SB_ptr]   # the section's own env.NAME wins
+    mov rsi, [rip + envtext + SB_len]
+    call cn_find
+    test eax, eax
+    jns 7f
+    lea rcx, [r15 + 1]          # the value: trimmed, unquoted, without a CR
+47: cmp rcx, r14
+    jae 471f
+    cmp byte ptr [rcx], ' '
+    jne 471f
+    inc rcx
+    jmp 47b
+471: mov rdx, r14
+472: cmp rdx, rcx
+    jbe 473f
+    movzx eax, byte ptr [rdx - 1]
+    cmp eax, ' '
+    je 4721f
+    cmp eax, 13
+    jne 473f
+4721: dec rdx
+    jmp 472b
+473: mov rax, rdx
+    sub rax, rcx
+    cmp rax, 2
+    jb 48f
+    movzx eax, byte ptr [rcx]
+    cmp eax, '"'
+    je 474f
+    cmp eax, 0x27
+    jne 48f
+474: cmp al, [rdx - 1]
+    jne 48f
+    inc rcx
+    dec rdx
+48: sub rdx, rcx
+    mov r8, rcx
+    mov r9, rdx
+    mov rdi, [rip + envtext + SB_ptr]
+    mov rsi, [rip + envtext + SB_len]
+    mov edx, 1
+    mov ecx, 's'
+    call cn_set
+7:  lea r12, [r14 + 1]
+    jmp 2b
+8:  mov rdi, [rsp]
+    call mem_free
+    mov eax, 1
+9:  EPILOGUE
+
 # cn_write(sb, node): the node as JSON (the root as an object)
 FN cn_write
     PROLOGUE
@@ -2336,6 +3209,12 @@ FN dcfg_from_leaves
     lea rdi, [rip + g_lc_server]
     call sb_clear
     lea rdi, [rip + g_lc_compound]
+    call sb_clear
+    lea rdi, [rip + g_lc_envfile]
+    call sb_clear
+    lea rdi, [rip + g_lc_bfails]
+    call sb_clear
+    lea rdi, [rip + g_lc_logfile]
     call sb_clear
     call cn_reset
     # N LF
@@ -3212,6 +4091,23 @@ argw: .zero SB_SIZE
 .Lk_server: .asciz "server"
 .Lk_compound: .asciz "compound"
 .Lk_hidden: .asciz "hidden"
+.Lenv_suffix: .asciz ".env"
+.Lenv_none: .asciz ""
+.Lk_task: .asciz "task"
+.Lk_command: .asciz "command"
+.Lk_cwd2: .asciz "cwd"
+.Lw_node: .asciz "node"
+.Lw_python: .asciz "python"
+.Lw_sh: .asciz "/bin/sh"
+.Lw_dashc: .asciz "-c"
+.Lw_python3: .asciz "python3"
+.Lw_venvpy: .asciz "/.venv/bin/python"
+.Lm_nocommand: .asciz "the task has no command"
+.Lk_envFile: .asciz "envFile"
+.Lk_logFile: .asciz "logFile"
+.Lk_beforeFails: .asciz "beforeFails"
+.Lenv_dot: .asciz "env."
+.Lm_envfile: .asciz "envFile: the file could not be read: "
 .Lv_tcp: .asciz "tcp"
 .Lv_launch: .asciz "launch"
 .Lv_attach: .asciz "attach"
@@ -3250,7 +4146,9 @@ dbg_keys:
     .quad .Lk_templates, DBG_templates, .Lk_install, DBG_install, 0, 0
 kept_keys:
     .quad .Lk_before, g_lc_before, .Lk_after, g_lc_after, .Lk_server, g_lc_server
-    .quad .Lk_compound, g_lc_compound, .Lk_hidden, 0, 0, 0
+    .quad .Lk_compound, g_lc_compound, .Lk_envFile, g_lc_envfile, .Lk_beforeFails, g_lc_bfails
+    .quad .Lk_logFile, g_lc_logfile
+    .quad .Lk_hidden, 0, 0, 0
 file_vars:
     .quad .Lvar_file, fv_file, .Lvar_filedir, fv_dir, .Lvar_filename, fv_name
     .quad .Lvar_filestem, fv_stem, .Lvar_fileext, fv_ext, .Lvar_relativefile, fv_relative

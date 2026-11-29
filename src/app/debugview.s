@@ -2476,15 +2476,43 @@ FN cmd_debug_add_configuration
     PROLOGUE 16
     cmp qword ptr [rip + g_project], 0
     je 9f
+    call dview_templates
+    mov dword ptr [rip + g_dpick_kind], 3
+    lea rdi, [rip + .Lp_add]
+    call palette_dpick_open
+    # the rows, one per label line
+    mov r12, [rip + tpllab + SB_ptr]
+    mov r14, r12
+    add r14, [rip + tpllab + SB_len]
+    xor ebx, ebx
+81: cmp r12, r14
+    jae 83f
+    mov r13, r12
+82: cmp byte ptr [r13], 10
+    je 84f
+    inc r13
+    jmp 82b
+84: mov rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    mov edx, ebx
+    call palette_choose_add
+    inc ebx
+    lea r12, [r13 + 1]
+    jmp 81b
+83: call palette_choose_ready
+9:  EPILOGUE
+
+# dview_templates() -> rax the labels ("TITLE: Section" LF each, in row order): every installed
+#   debugger's templates, each row's text then dview_template(row)
+FN dview_templates
+    PROLOGUE 16
     lea rdi, [rip + tplb]
     call sb_clear
     lea rdi, [rip + tplidx]
     call sb_clear
     lea rdi, [rip + tpllab]
     call sb_clear
-    mov dword ptr [rip + g_dpick_kind], 3
-    lea rdi, [rip + .Lp_add]
-    call palette_dpick_open
     xor ebx, ebx                # debugger
     xor r15d, r15d              # rows
 1:  cmp ebx, [rip + g_ndebuggers]
@@ -2550,28 +2578,25 @@ FN cmd_debug_add_configuration
     jmp 2b
 7:  inc ebx
     jmp 1b
-8:  # the rows, one per label line
-    mov r12, [rip + tpllab + SB_ptr]
-    mov r14, r12
-    add r14, [rip + tpllab + SB_len]
-    xor ebx, ebx
-81: cmp r12, r14
-    jae 83f
-    mov r13, r12
-82: cmp byte ptr [r13], 10
-    je 84f
-    inc r13
-    jmp 82b
-84: mov rdi, r12
-    mov rsi, r13
-    sub rsi, r12
-    mov edx, ebx
-    call palette_choose_add
-    inc ebx
-    lea r12, [r13 + 1]
-    jmp 81b
-83: call palette_choose_ready
-9:  EPILOGUE
+8:  lea rax, [rip + tpllab]
+    EPILOGUE
+
+# dview_template(row) -> rax its section's text, rdx its length (0, 0 for no such row)
+FN dview_template
+    mov rax, rdi
+    shl rax, 4
+    cmp rax, [rip + tplidx + SB_len]
+    jae 1f
+    add rax, [rip + tplidx + SB_ptr]
+    mov rcx, [rax]
+    mov rdx, [rax + 8]
+    sub rdx, rcx
+    mov rax, [rip + tplb + SB_ptr]
+    add rax, rcx
+    ret
+1:  xor eax, eax
+    xor edx, edx
+    ret
 
 # tpl_sections(DBG*, text, len, first row) -> eax the rows added: each [Section] of a template, its
 #   text kept in tplb and (start, end) in tplidx, offered as "TITLE: Section"
@@ -2678,7 +2703,15 @@ addcfg_chosen:
     mov rdx, [rax + 8]
     mov [rsp], rcx
     mov [rsp + 8], rdx
-    # the file's text so far, or the header
+    cmp dword ptr [rip + cd_open], 0    # the Run/Debug Configurations dialog takes it (cfgdialog.s)
+    je 1f
+    mov rdi, [rip + tplb + SB_ptr]
+    add rdi, rcx
+    mov rsi, rdx
+    sub rsi, rcx
+    call cdlg_add_template
+    EPILOGUE
+1:  # the file's text so far, or the header
     mov rsi, [rip + g_project]
     lea rdi, [rip + lab]
     call sb_setc
@@ -3507,10 +3540,37 @@ FN dview_run_widget_width
     call rw_name
     test eax, eax
     jz 9f
+    lea rdi, [rip + rwenv]      # the active environment after the name
+    call sb_clear
+    call dcfg_env_active
+    cmp byte ptr [rax], 0
+    je 61f
+    push rax
+    push rax
+    lea rdi, [rip + rwenv]
+    lea rsi, [rip + .Lrw_envsep]
+    call sb_push_cstr
+    pop rsi
+    pop rsi
+    lea rdi, [rip + rwenv]
+    call sb_push_cstr
+61: lea rdi, [rip + rwenv]
+    xor esi, esi
+    call sb_push_byte
+    dec qword ptr [rip + rwenv + SB_len]
+    lea rdi, [rip + g_face_small]
+    mov rsi, [rip + rwenv + SB_ptr]
+    mov rdx, [rip + rwenv + SB_len]
+    call text_width
+    push rax
+    push rax
     lea rdi, [rip + g_face_small]
     mov rsi, [rip + rwlab + SB_ptr]
     mov rdx, [rip + rwlab + SB_len]
     call text_width
+    pop rcx
+    pop rcx
+    add eax, ecx
     M ecx, MI_8
     add eax, ecx
     add eax, ecx
@@ -3625,7 +3685,16 @@ FN dview_run_widget
     mov r8, [rip + rwlab + SB_ptr]
     COLOR r9d, T_FG
     call ui_text_c
-    call gfx_clip_pop
+    cmp qword ptr [rip + rwenv + SB_len], 0     # the active environment, muted
+    je 22f
+    lea rdi, [rip + g_face_small]
+    mov esi, eax
+    mov edx, [rsp + 4]
+    mov ecx, [rsp + 8]
+    mov r8, [rip + rwenv + SB_ptr]
+    COLOR r9d, T_MUTED
+    call ui_text_c
+22: call gfx_clip_pop
     M ecx, MI_12                # the chevron at its right
     mov esi, r14d
     add esi, [rip + rw_lw]
@@ -3976,11 +4045,11 @@ rw_more:
     mov qword ptr [rbx + 8], 0
     lea rax, [rip + .Lrw_edit]
     mov [rbx + 16], rax
-    lea rax, [rip + cmd_debug_open_configurations]
+    lea rax, [rip + cmd_debug_edit_configurations]
     mov [rbx + 24], rax
     lea rax, [rip + .Lrw_add]
     mov [rbx + 32], rax
-    lea rax, [rip + cmd_debug_add_configuration]
+    lea rax, [rip + cmd_debug_new_configuration]
     mov [rbx + 40], rax
     lea rax, [rip + .Lrw_viewbps2]
     mov [rbx + 48], rax
@@ -4095,7 +4164,79 @@ rw_menu_open:
     inc r13d
     jmp 1b
 5:  mov [rip + rw_count], r13d
-    # the items: the labels are in rwnames, which no longer grows
+    # the environments: "Environment: NAME" each, then No environment (checked: the active one)
+    lea rdi, [rip + rwenvs]
+    call sb_clear
+    lea rdi, [rip + rwenvs]
+    call dcfg_env_names
+    mov dword ptr [rip + rw_nenv], 0
+    cmp qword ptr [rip + rwenvs + SB_len], 0
+    je 59f
+    call dcfg_env_active
+    mov [rsp + 8], rax
+    mov r12, [rip + rwenvs + SB_ptr]
+    mov r14, r12
+    add r14, [rip + rwenvs + SB_len]
+51: cmp r12, r14
+    jae 55f
+    cmp dword ptr [rip + rw_nenv], RW_MAX
+    jae 55f
+    mov r15, r12
+52: cmp byte ptr [r15], 10
+    je 53f
+    inc r15
+    jmp 52b
+53: mov eax, [rip + rw_count]
+    add eax, [rip + rw_nenv]
+    mov rcx, [rip + rwnames + SB_len]
+    lea rdx, [rip + rw_offs]
+    mov [rdx + rax*8], rcx
+    inc dword ptr [rip + rw_nenv]
+    lea rdi, [rip + rwnames]
+    lea rsi, [rip + .Lrw_envp]
+    call sb_push_cstr
+    lea rdi, [rip + rwnames]
+    mov rsi, r12
+    mov rdx, r15
+    sub rdx, r12
+    call sb_push
+    mov rdi, [rsp + 8]          # checked: the active one
+    call strlen
+    mov rdx, r15
+    sub rdx, r12
+    cmp rax, rdx
+    jne 54f
+    mov rdi, r12
+    mov rsi, [rsp + 8]
+    call memeq
+    test eax, eax
+    jz 54f
+    lea rdi, [rip + rwnames]
+    lea rsi, [rip + .Lrw_checked]
+    call sb_push_cstr
+54: lea rdi, [rip + rwnames]
+    xor esi, esi
+    call sb_push_byte
+    lea r12, [r15 + 1]
+    jmp 51b
+55: mov eax, [rip + rw_count]   # No environment
+    add eax, [rip + rw_nenv]
+    mov rcx, [rip + rwnames + SB_len]
+    lea rdx, [rip + rw_offs]
+    mov [rdx + rax*8], rcx
+    lea rdi, [rip + rwnames]
+    lea rsi, [rip + .Lrw_noenv]
+    call sb_push_cstr
+    mov rax, [rsp + 8]
+    cmp byte ptr [rax], 0
+    jne 56f
+    lea rdi, [rip + rwnames]
+    lea rsi, [rip + .Lrw_checked]
+    call sb_push_cstr
+56: lea rdi, [rip + rwnames]
+    xor esi, esi
+    call sb_push_byte
+59: # the items: the labels are in rwnames, which no longer grows
     lea rbx, [rip + rw_items]
     xor r12d, r12d
 6:  cmp r12d, r13d
@@ -4115,13 +4256,35 @@ rw_menu_open:
     mov [rbx], rax
     mov qword ptr [rbx + 8], 0
     add rbx, 16
-71: lea rax, [rip + .Lrw_edit]
+71: mov ecx, [rip + rw_nenv]    # the environments, No environment, a line
+    test ecx, ecx
+    jz 74f
+    inc ecx
+    xor r12d, r12d
+72: cmp r12d, ecx
+    jae 73f
+    mov eax, [rip + rw_count]
+    add eax, r12d
+    lea rdx, [rip + rw_offs]
+    mov rax, [rdx + rax*8]
+    add rax, [rip + rwnames + SB_ptr]
     mov [rbx], rax
-    lea rax, [rip + cmd_debug_open_configurations]
+    lea rax, [rip + rw_env_pick]
+    mov [rbx + 8], rax
+    add rbx, 16
+    inc r12d
+    jmp 72b
+73: lea rax, [rip + .Lrw_line]
+    mov [rbx], rax
+    mov qword ptr [rbx + 8], 0
+    add rbx, 16
+74: lea rax, [rip + .Lrw_edit]
+    mov [rbx], rax
+    lea rax, [rip + cmd_debug_edit_configurations]
     mov [rbx + 8], rax
     lea rax, [rip + .Lrw_add]
     mov [rbx + 16], rax
-    lea rax, [rip + cmd_debug_add_configuration]
+    lea rax, [rip + cmd_debug_new_configuration]
     mov [rbx + 24], rax
     mov qword ptr [rbx + 32], 0
     mov qword ptr [rbx + 40], 0
@@ -4130,6 +4293,39 @@ rw_menu_open:
     mov edx, [rsp + 4]
     call ctx_menu_open
     EPILOGUE
+
+# rw_env_pick(): an environment picked in the widget's menu is the active one (No environment: none)
+rw_env_pick:
+    PROLOGUE
+    mov ebx, [rip + g_menu_index]
+    sub ebx, [rip + rw_count]
+    cmp dword ptr [rip + rw_count], 0
+    je 1f
+    dec ebx                     # the line after the configurations
+1:  test ebx, ebx
+    js 9f
+    cmp ebx, [rip + rw_nenv]
+    jb 2f
+    xor edi, edi
+    xor esi, esi
+    call dcfg_env_set
+    EPILOGUE
+2:  mov r12, [rip + rwenvs + SB_ptr]
+3:  mov r13, r12
+4:  cmp byte ptr [r13], 10
+    je 5f
+    inc r13
+    jmp 4b
+5:  test ebx, ebx
+    jz 6f
+    dec ebx
+    lea r12, [r13 + 1]
+    jmp 3b
+6:  mov rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    call dcfg_env_set
+9:  EPILOGUE
 
 # rw_pick(): the configuration picked in the widget's menu is the one F5 starts
 rw_pick:
@@ -5853,8 +6049,11 @@ rwlab: .zero SB_SIZE            # the configuration F5 starts, NUL-terminated
 rwtip: .zero SB_SIZE            # a button's tooltip
 rwall: .zero SB_SIZE            # the menu's configurations, one per line
 rwnames: .zero SB_SIZE          # its labels, NUL-terminated one after another
-rw_offs: .zero 8 * RW_MAX       # each label's offset in rwnames
-rw_items: .zero 16 * (RW_MAX + 4)
+rw_offs: .zero 8 * 2 * (RW_MAX + 1)  # each label's offset in rwnames (configurations, environments)
+rw_items: .zero 16 * (2 * RW_MAX + 8)
+rwenvs: .zero SB_SIZE           # the environments the menu lists, LF after each
+rwenv: .zero SB_SIZE            # " \302\267 NAME" after the configuration's name: the active environment
+rw_nenv: .long 0
 rw_rects: .zero 16 * 8          # icon (0: the configuration), x, y, w, as last drawn
 rw_more_items: .zero 16 * 10
 rw_more_run: .zero SB_SIZE
@@ -5893,6 +6092,9 @@ rw_parts:                       # icon, color (theme slot), command, tooltip
 .Lrw_viewbps2: .asciz "View Breakpoints\342\200\246"
 .Lrw_checked: .asciz "  \342\234\223"
 .Lrw_line: .asciz ""
+.Lrw_envp: .asciz "Environment: "
+.Lrw_noenv: .asciz "No environment"
+.Lrw_envsep: .asciz "  \302\267  "
 .Lrw_edit: .asciz "Edit Configurations\342\200\246"
 .Lrw_add: .asciz "Add Configuration\342\200\246"
 .Lrw_widget: .asciz "widget "

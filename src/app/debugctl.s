@@ -84,6 +84,15 @@ start_common:
     xor eax, eax
     ret
 
+# debug-env NAME: that environment the active one (no NAME: none)
+c_env:
+    call rest_trim
+    mov rdi, rax
+    mov rsi, rdx
+    call dcfg_env_set
+    xor eax, eax
+    ret
+
 c_stop:
     call dap_stop
     xor eax, eax
@@ -759,6 +768,13 @@ c_print_hover_card:
     xor eax, eax
     ret
 
+# print-cfg-dialog: the Run/Debug Configurations dialog's state (cfgdialog.s)
+c_print_cfg_dialog:
+    mov rdi, [rip + outp]
+    call cdlg_dump
+    xor eax, eax
+    ret
+
 # print-bp-dialog: the Breakpoints dialog's state (bpdialog.s)
 c_print_bp_dialog:
     mov rdi, [rip + outp]
@@ -861,6 +877,7 @@ c_print_configs:
 
 .text
 DCTL c_start
+DCTL c_env
 DCTL c_run
 DCTL c_stop
 DCTL c_pause
@@ -898,6 +915,7 @@ DCTL c_print_debug_toolbar
 DCTL c_print_debug_hover
 DCTL c_print_inline_values
 DCTL c_print_bp_dialog
+DCTL c_print_cfg_dialog
 DCTL c_print_hover_card
 
 .section .rodata
@@ -911,6 +929,7 @@ DCTL c_print_hover_card
 .Lk_hits: .asciz "hits="
 .Lk_log: .asciz "log="
 .Lc_debug_start: .asciz "debug-start"
+.Lc_debug_env: .asciz "debug-env"
 .Lc_debug_run: .asciz "debug-run"
 .Lc_debug_stop: .asciz "debug-stop"
 .Lc_debug_pause: .asciz "debug-pause"
@@ -948,6 +967,7 @@ DCTL c_print_hover_card
 .Lc_print_debug_hover: .asciz "print-debug-hover"
 .Lc_print_inline_values: .asciz "print-inline-values"
 .Lc_print_bp_dialog: .asciz "print-bp-dialog"
+.Lc_print_cfg_dialog: .asciz "print-cfg-dialog"
 .Lc_print_hover_card: .asciz "print-value-card"
 .Ls_inline: .asciz "inline "
 .Lt_variables: .asciz "variables"
@@ -961,6 +981,7 @@ opt_keys:
     .quad .Lk_cond, optc, .Lk_hits, opth, .Lk_log, optl, 0, 0
 .globl debug_ctl
 debug_ctl:
+    .quad .Lc_debug_env, e_c_env
     .quad .Lc_debug_start, e_c_start, .Lc_debug_run, e_c_run, .Lc_debug_stop, e_c_stop
     .quad .Lc_debug_pause, e_c_pause, .Lc_debug_continue, e_c_continue, .Lc_debug_step, e_c_step
     .quad .Lc_debug_expand, e_c_expand, .Lc_debug_collapse, e_c_collapse, .Lc_debug_watch, e_c_watch
@@ -977,5 +998,6 @@ debug_ctl:
     .quad .Lc_print_dap_log, e_c_print_dap_log, .Lc_print_configs, e_c_print_configs
     .quad .Lc_print_debug_tree, e_c_print_debug_tree, .Lc_print_debug_toolbar, e_c_print_debug_toolbar
     .quad .Lc_print_debug_hover, e_c_print_debug_hover, .Lc_print_inline_values, e_c_print_inline_values
+    .quad .Lc_print_cfg_dialog, e_c_print_cfg_dialog
     .quad .Lc_print_bp_dialog, e_c_print_bp_dialog, .Lc_print_hover_card, e_c_print_hover_card
     .quad 0, 0

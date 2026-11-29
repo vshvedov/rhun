@@ -97,9 +97,20 @@ class Config(debughost.DebugHost):
         self.assertEqual(args['request'], 'attach')
         self.assertIn('attach', [r.split(' ')[0] for r in self.requests()])
 
+    def test_env_file(self):
+        # envFile: a .env file's variables (comments and blank lines passed over, export and quotes
+        # dropped); an env.NAME line of the section wins over the file's
+        (self.proj / '.env').write_text('# the shop\nexport TOKEN="abc def"\n\nLOG_LEVEL=info\nPORT = 8080\n',
+                                        encoding='utf-8')
+        args, out = self.args_for('envFile = ${project}/.env\nenv.LOG_LEVEL = debug\n')
+        self.assertEqual(args['env'], {'LOG_LEVEL': 'debug', 'TOKEN': 'abc def', 'PORT': '8080'})
+        self.assertNotIn('envFile', args)
+        args, out = self.args_for('envFile = missing.env\n')
+        self.assertTrue([l for l in out if 'envFile: the file could not be read' in l], out)
+
     def test_kept_keys_are_not_arguments(self):
-        args, out = self.args_for('after = clean\n')     # before = TASK: tests/debug-tasks.py
-        for key in ('before', 'after', 'hidden', 'server', 'compound'):
+        args, out = self.args_for('after = clean\nbeforeFails = stop\n')     # before: tests/debug-tasks.py
+        for key in ('before', 'after', 'hidden', 'server', 'compound', 'beforeFails'):
             self.assertNotIn(key, args)
 
     def argv(self):
@@ -125,6 +136,14 @@ class Config(debughost.DebugHost):
                 args, out = self.args_for('count = %s\n' % text)
                 self.assertEqual(args['count'], value, out)
 
+
+    def test_log_file_appends_the_program_output(self):
+        self.scenario([{'output': 'hello out\n'}, {'output': 'second line\n'}], exit_code=0)
+        self.launch_ini('[Run]\ntype = fake\nprogram = scenario.json\nlogFile = logs/${projectName}.log\n')
+        self.run_editor(['debug-start Run', 'dialog yes', 'wait-debug ended',
+                         'debug-start Run', 'dialog yes', 'wait-debug ended'])
+        log = (self.proj / 'logs' / (self.proj.name + '.log')).read_text()
+        self.assertEqual(log, '== Run ==\nhello out\nsecond line\n' * 2)     # appended, each session named
 
 if __name__ == '__main__':
     unittest.main()

@@ -195,6 +195,24 @@ class View(debughost.DebugHost):
         second = out[out.index('--'):]
         self.assertIn(IC['DBG_STOP2'], self.widget(second), second)
 
+    def test_run_widget_environment(self):
+        # launch.ini's environments: picked from the configuration's menu, named after it in the widget
+        self.scenario()
+        self.launch_ini('[Run]\ntype = fake\nprogram = scenario.json\nurl = ${API_URL}\n\n'
+                        '[env: Local]\nAPI_URL = http://localhost\n\n[env: Staging]\nAPI_URL = https://staging\n')
+        out = self.run_editor(['wait 100', 'print-debug-toolbar'])
+        cx, cy, cw = self.widget(out)[0]
+        click = 'click %d %d' % (cx + 10, cy + 4)
+        out = self.run_editor(['wait 100', click, 'print-menu', 'menu-pick Environment: Staging', 'wait 50',
+                               'echo --', 'print-debug-toolbar', click, 'print-menu', 'key Escape',
+                               'debug-start Run', 'dialog yes', 'wait-debug ended'])
+        first, second = out[:out.index('--')], out[out.index('--'):]
+        self.assertIn('Environment: Local', [l.strip() for l in first])
+        self.assertIn('No environment  \u2713', [l.strip() for l in first])
+        self.assertIn('Environment: Staging  \u2713', [l.strip() for l in second])
+        self.assertGreater(self.widget(second)[0][2], cw)             # " · Staging" after the name
+        self.assertEqual(self.args_sent()['url'], 'https://staging')
+
     def test_run_widget_more_and_spinner(self):
         # More: Run and Debug naming the configuration, Edit and Add Configuration, View Breakpoints; while a
         # session gets ready Debug is a spinner and the status bar says so, with x to stop it

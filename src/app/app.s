@@ -2445,7 +2445,10 @@ FN app_on_paste
 FN focused_field
     sub rsp, 8                  # the Breakpoints dialog's field (bpdialog.s)
     call bpdlg_field
-    add rsp, 8
+    test rax, rax
+    jnz 7f
+    call cdlg_field             # the Run/Debug Configurations dialog's (cfgdialog.s)
+7:  add rsp, 8
     test rax, rax
     jz 0f
     ret
@@ -2549,6 +2552,12 @@ FN app_on_key
     mov esi, r13d
     mov edx, r14d
     call bpdlg_key
+    test eax, eax
+    jnz 9f
+    mov edi, r12d               # so does the Run/Debug Configurations dialog (cfgdialog.s)
+    mov esi, r13d
+    mov edx, r14d
+    call cdlg_key
     test eax, eax
     jnz 9f
     # focused components get the first chance
@@ -3334,6 +3343,7 @@ FN app_render
     call hovercard_draw         # language features: the hover card (hovercard.s)
     call dg_hover_card_draw     # the debugger: the value under the pointer while paused (debuggutter.s)
     call extbar_draw
+    call cdlg_draw              # the Run/Debug Configurations dialog (cfgdialog.s), under its menus and the palette
     call explorer_menu_draw
     call palette_draw
     call bpdlg_draw             # the debugger's Breakpoints dialog (bpdialog.s), under the palette's prompts
@@ -3364,6 +3374,8 @@ FN app_modal_open
     cmp dword ptr [rip + dlg_kind], 0
     jne 1f
     cmp dword ptr [rip + bpd_open], 0   # the Breakpoints dialog (bpdialog.s)
+    jne 1f
+    cmp dword ptr [rip + cd_open], 0    # the Run/Debug Configurations dialog (cfgdialog.s)
     jne 1f
     call explorer_menu_open
     test eax, eax

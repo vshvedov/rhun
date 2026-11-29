@@ -1662,7 +1662,10 @@ ENDSTRUCT TF_SIZE
 .equ IC_SPINA15, 206
 .equ IC_DBG_TRASH, 207
 .equ IC_PANEL_WIDE, 208
-.equ IC_COUNT, 209
+.equ IC_CFG_COPY, 209
+.equ IC_CFG_ATTACH, 210
+.equ IC_CFG_SORT, 211
+.equ IC_COUNT, 212
 # end of the icons from SVG files
 
 # explorer header buttons; the title bar's tooltips name them too
@@ -4194,7 +4197,7 @@ F DS_wgen, 4            # the last round of watch evaluations sent
 F DS_rconn, 4           # remote window, tcp: 0 no attempt, 1 the host connects, 2 connected, 3 refused
 F DS_rtry, 4            # and the attempt's number (an older attempt's answer is ignored)
 F DS_rcopy, 4           # remote window: 1 while its extension's files are copied to the host first
-F DS_pad3, 4
+F DS_logfd, 4           # logFile: its fd + 1 (the program's output appended), 0 none
 F DS_owner_ok, 4        # debug-start: the extension was told ok (debug-ended follows)
 F DS_wlist, 4           # the watch list's version its last round evaluated (g_dwlist)
 F DS_owner, 8           # debug-start: the EXT* that started it, 0 for the user's sessions

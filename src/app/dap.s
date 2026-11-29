@@ -13,6 +13,8 @@ g_dfocus: .long -1              # the focused session's slot, -1
 dnext_id: .long 1
 .bss
 .p2align 3
+logline: .zero SB_SIZE          # log_open's line
+.p2align 3
 g_dmsg: .zero SB_SIZE           # the message being built (jw_*)
 pd: .zero PD_SIZE               # pend_take's copy
 pathz: .zero SB_SIZE            # a NUL-terminated path from the pool
@@ -135,7 +137,13 @@ ds_free_mem:
     call mem_free
     mov rdi, [rbx + DS_after]
     call mem_free
-    mov rdi, rbx
+    mov edi, [rbx + DS_logfd]   # logFile
+    test edi, edi
+    jz 77f
+    dec edi
+    SYS SYS_close
+    mov dword ptr [rbx + DS_logfd], 0
+77: mov rdi, rbx
     call pend_clear
     # keep the buffers' memory, empty
     lea r12, [rip + ds_buffers]
@@ -307,7 +315,12 @@ FN dap_start
     jnz 3f
     xor esi, esi
 3:  call ds_set_str
-    mov eax, [rip + g_lc_request]
+    mov dword ptr [rbx + DS_logfd], 0   # logFile: opened to append the program's output
+    cmp qword ptr [rip + g_lc_logfile + SB_len], 0
+    je 4f
+    mov rdi, rbx
+    call log_open
+4:  mov eax, [rip + g_lc_request]
     mov [rbx + DS_request], eax
     mov eax, [rip + g_lc_nodebug]
     mov [rbx + DS_nodebug], eax
@@ -1617,9 +1630,7 @@ ds_end:
     jz 4f
     cmp dword ptr [rip + dap_quitting], 0
     jne 31f
-    xor esi, esi
-    xor edx, edx
-    call tasks_run_named
+    call dbgx_after_run         # "A | B": in turn (debugext.s)
 31: mov rdi, [rbx + DS_after]
     call mem_free
     mov qword ptr [rbx + DS_after], 0
@@ -2665,12 +2676,74 @@ e_output:
     call jstr
     test rdx, rdx
     jz 9f
+    mov r12, rax
+    mov r13, rdx
     mov edi, [rbx + DS_id]
     mov esi, r14d
     mov rcx, rdx
     mov rdx, rax
     call dcon_text
+    mov eax, [rbx + DS_logfd]   # logFile: the program's stdout and stderr
+    test eax, eax
+    jz 9f
+    cmp r14d, DCON_STDOUT
+    je 4f
+    cmp r14d, DCON_STDERR
+    jne 9f
+4:  lea edi, [rax - 1]
+    mov rsi, r12
+    mov rdx, r13
+    SYS SYS_write
 9:  EPILOGUE
+
+# log_open(ds): g_lc_logfile opened to append (its folders made), a line naming the session first;
+#   one that cannot be opened is said in the Debug Console
+log_open:
+    PROLOGUE
+    mov rbx, rdi
+    mov rdi, [rip + g_lc_logfile + SB_ptr]
+    call vfs_mkdir_parent
+    mov rdi, [rip + g_lc_logfile + SB_ptr]
+    mov esi, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC
+    mov edx, 0644
+    SYS SYS_open
+    test rax, rax
+    js 8f
+    inc eax
+    mov [rbx + DS_logfd], eax
+    lea rdi, [rip + logline]    # "== NAME ==" LF
+    call sb_clear
+    lea rdi, [rip + logline]
+    lea rsi, [rip + .Llog_head]
+    call sb_push_cstr
+    lea rdi, [rip + logline]
+    mov rsi, [rip + g_lc_name + SB_ptr]
+    mov rdx, [rip + g_lc_name + SB_len]
+    call sb_push
+    lea rdi, [rip + logline]
+    lea rsi, [rip + .Llog_tail]
+    call sb_push_cstr
+    mov edi, [rbx + DS_logfd]
+    dec edi
+    mov rsi, [rip + logline + SB_ptr]
+    mov rdx, [rip + logline + SB_len]
+    SYS SYS_write
+    EPILOGUE
+8:  lea rdi, [rip + logline]
+    call sb_clear
+    lea rdi, [rip + logline]
+    lea rsi, [rip + .Lm_log_fail]
+    call sb_push_cstr
+    lea rdi, [rip + logline]
+    mov rsi, [rip + g_lc_logfile + SB_ptr]
+    mov rdx, [rip + g_lc_logfile + SB_len]
+    call sb_push
+    mov edi, [rbx + DS_id]
+    mov esi, DCON_ERROR
+    mov rdx, [rip + logline + SB_ptr]
+    mov rcx, [rip + logline + SB_len]
+    call dcon_line
+    EPILOGUE
 
 # e_exited(ds, body): the program's exit code
 e_exited:
@@ -5711,6 +5784,9 @@ dap_m_cancelled:
 .Le_stopped: .asciz "stopped"
 .Le_continued: .asciz "continued"
 .Le_output: .asciz "output"
+.Llog_head: .asciz "== "
+.Llog_tail: .asciz " ==\n"
+.Lm_log_fail: .asciz "logFile: the file could not be opened to append to: "
 .Le_exited: .asciz "exited"
 .Le_terminated: .asciz "terminated"
 .Le_thread: .asciz "thread"

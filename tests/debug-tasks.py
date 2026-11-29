@@ -96,6 +96,53 @@ class Tasks(debughost.DebugHost):
                                               'wait 1500'])
         self.assertEqual((self.proj / 'cleaned.txt').read_text().strip(), 'cleaned')
 
+    def test_before_tasks_in_turn(self):
+        # before = A | B: each once the one before ended well, then the launch
+        out = self.run_tasks('before = build | cleanup\n', ['wait 300', 'debug-start Run', 'wait 500', 'dialog yes',
+                                                             'wait 2500', 'dialog yes', 'wait-debug ended',
+                                                             'print-console'])
+        self.assertEqual((self.proj / 'built.txt').read_text().strip(), 'built')
+        self.assertEqual((self.proj / 'cleaned.txt').read_text().strip(), 'cleaned')
+        self.assertLess(out.index('info Running the prelaunch task build'),
+                        out.index('info Running the prelaunch task cleanup'))
+        self.assertLess(out.index('info Running the prelaunch task cleanup'), out.index('info Starting the debugger'))
+
+    def test_before_fails_stop(self):
+        # beforeFails = stop: the launch is abandoned without asking (the next task does not run)
+        out = self.run_tasks('before = fail | build\nbeforeFails = stop\n',
+                             ['wait 300', 'debug-start Run', 'wait 500', 'dialog yes', 'wait 1500', 'print-dialog',
+                              'print-debug', 'print-console'])
+        self.assertFalse([l for l in out if l.startswith('dialog=The prelaunch task failed')], out)
+        self.assertIn('info Launch cancelled', out)
+        self.assertFalse((self.proj / 'built.txt').exists())
+
+    def test_before_fails_launch(self):
+        # beforeFails = launch: the launch goes on without asking
+        out = self.run_tasks('before = fail\nbeforeFails = launch\n',
+                             ['wait 300', 'debug-start Run', 'wait 500', 'dialog yes', 'wait 1500', 'dialog yes',
+                              'wait-debug ended', 'print-debug'])
+        self.assertEqual(self.field(self.debug_lines(out)[-1], 'exit'), '3', out)
+
+    def test_after_tasks_in_turn(self):
+        self.run_tasks('after = cleanup | build\n', ['wait 300', 'debug-start Run', 'wait 500', 'dialog yes',
+                                                      'wait-debug ended', 'wait 500', 'dialog yes', 'wait 2500'])
+        self.assertEqual((self.proj / 'cleaned.txt').read_text().strip(), 'cleaned')
+        self.assertEqual((self.proj / 'built.txt').read_text().strip(), 'built')
+
+    def test_launch_ini_tasks_shell_and_python(self):
+        # a section with task = shell | node | python is a task any configuration names in before or
+        # after; it runs in a terminal tab after a once-a-session approval; it is no configuration
+        (self.proj / 'mk.py').write_text('import sys\nopen("py.txt", "w").write(sys.argv[1])\n', encoding='utf-8')
+        out = self.run_tasks('before = Make file | Py file\n\n[Make file]\ntask = shell\ncommand = echo made > made.txt\n'
+                             '\n[Py file]\ntask = python\ncommand = mk.py\nargs = hello\n',
+                             ['wait 300', 'print-configs', 'debug-start Run', 'wait 500', 'print-dialog', 'dialog yes',
+                              'wait 2500', 'print-dialog', 'dialog yes', 'wait-debug ended', 'print-console'])
+        self.assertIn('dialog=Run a task from launch.ini?', out)
+        self.assertEqual([l for l in out if l.startswith('config=')], ['config=Run'])
+        self.assertEqual((self.proj / 'made.txt').read_text().strip(), 'made')
+        self.assertEqual((self.proj / 'py.txt').read_text(), 'hello')
+        self.assertLess(out.index('info Running the prelaunch task Py file'), out.index('info Starting the debugger'))
+
     def test_debug_start_waits_while_a_launch_is_prepared(self):
         # review: an extension's debug-start during the before task replaced the launch's configuration
         state = self.work / 'state/rhun/extensions/rhun-tests--debugfake'

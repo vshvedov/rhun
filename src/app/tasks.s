@@ -2398,6 +2398,34 @@ FN tasks_run_named
 8:  mov eax, -1
     EPILOGUE
 
+# tasks_labels(sb): every published task's label (terminals left out), each with a LF after it
+FN tasks_labels
+    PROLOGUE
+    mov rbx, rdi
+    xor r12d, r12d
+1:  cmp r12, [rip + regs + VEC_len]
+    jae 9f
+    mov rax, [rip + regs + VEC_ptr]
+    mov r13, [rax + r12*8]
+    inc r12
+    xor r14d, r14d
+2:  cmp r14, [r13 + RG_dfs + VEC_len]
+    jae 1b
+    mov rax, [r13 + RG_dfs + VEC_ptr]
+    mov r15, [rax + r14*8]
+    inc r14
+    mov rax, [r15 + DF_id]
+    cmp word ptr [rax], '-'     # "-": a terminal, not a task
+    je 2b
+    mov rdi, rbx
+    mov rsi, [r15 + DF_label]
+    call sb_push_cstr
+    mov rdi, rbx
+    mov esi, 10
+    call sb_push_byte
+    jmp 2b
+9:  EPILOGUE
+
 # find_named(name) -> rax DF*, rdx its EXT*, or 0: OWNER/NAME:ID, a task id one extension publishes,
 #   or a label one task has
 find_named:

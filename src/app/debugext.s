@@ -15,6 +15,9 @@
 
 .bss
 .p2align 3
+rs_owner: .quad 0               # the launch being resolved: another extension's debug-start
+rs_oid: .quad 0                 # and its request id
+.p2align 3
 rs_gen: .long 0                 # before tasks: the launch a task's end belongs to
 rs_pad: .long 0
 rs_state: .long 0               # debug-resolve: 0 none, 1 the extension starts, 2 asked
@@ -26,6 +29,13 @@ rs_body: .zero SB_SIZE          # the configuration sent
 rs_line: .zero SB_SIZE
 rs_keep: .zero SB_SIZE * 3      # before, after, server while the answer is read
 rs_task: .zero SB_SIZE          # rs_state 3: the before task that runs
+rs_steps: .zero SB_SIZE         # before = A | B | C: the tasks, run in turn
+rs_stepoff: .quad 0             # where the next one starts in rs_steps
+af_steps: .zero SB_SIZE         # after = A | B: a session's after tasks, run in turn
+af_off: .quad 0
+af_task: .zero SB_SIZE
+lt_after: .long 0               # the launch.ini task that runs is an after task
+lt_ok: .long 0                  # launch.ini's tasks were approved this session
 win_ext: .zero 8 * DBGX_SLOTS   # EXT*, 0 free
 win_at: .zero 8 * DBGX_SLOTS    # time_ms of its last command
 xmsg: .zero SB_SIZE             # a reply or event being built
@@ -160,7 +170,15 @@ FN dbgx_h_debug_start
     call dcfg_from_leaves
     test eax, eax
     jnz 2f
-    cmp dword ptr [rip + g_dcfg_code], DCE_REFUSED
+    cmp dword ptr [rip + g_dcfg_code], DCE_MISSING
+    jne 11f
+    lea rdi, [rip + g_dcfg_err] # the user hears what to install; the extension, that it is missing
+    call app_toast
+    mov rdi, r12
+    lea rsi, [rip + .Le_missing]
+    call xp_reply_error
+    EPILOGUE
+11: cmp dword ptr [rip + g_dcfg_code], DCE_REFUSED
     jne .Lds_syntax
     mov rdi, r12
     lea rsi, [rip + .Le_type]
@@ -423,32 +441,295 @@ rs_fail:
     push rbx
     mov rbx, rdi
     mov dword ptr [rip + rs_state], 0
+    call rs_owner_fail
+    mov rdi, rbx
     call dap_error
     pop rbx
     ret
+
+# dbgx_resolve_owner(EXT* or 0, request id): the launch being resolved is that extension's
+#   debug-start (another extension's debugger): its answer waits for the launch
+FN dbgx_resolve_owner
+    mov [rip + rs_owner], rdi
+    mov [rip + rs_oid], rsi
+    ret
+
+# dbgx_take_owner() -> rax EXT* or 0, rdx request id: the resolved launch's waiting debug-start
+FN dbgx_take_owner
+    mov rax, [rip + rs_owner]
+    mov rdx, [rip + rs_oid]
+    mov qword ptr [rip + rs_owner], 0
+    mov qword ptr [rip + rs_oid], 0
+    ret
+
+# rs_owner_fail(reason cstr): the waiting debug-start, if any, hears that the launch did not happen
+rs_owner_fail:
+    PROLOGUE
+    mov rdx, rdi
+    mov rdi, [rip + rs_owner]
+    test rdi, rdi
+    jz 9f
+    mov rsi, [rip + rs_oid]
+    mov qword ptr [rip + rs_owner], 0
+    mov qword ptr [rip + rs_oid], 0
+    call dbgx_reply_failed
+9:  EPILOGUE
 
 # dbgx_before_begin(task name cstr) -> eax 1 when launch.ini's before task started (the launch goes
 #   on in dap_start_after_before once it exits 0), 0 with g_dstart_msg
 FN dbgx_before_begin
     PROLOGUE
     mov rbx, rdi
+    lea rdi, [rip + rs_steps]   # the tasks, "A | B | C": the first now, each next after the last
+    mov rsi, rbx                #   ends well
+    call sb_set_cstr_x
+    mov qword ptr [rip + rs_stepoff], 0
+    inc dword ptr [rip + rs_gen]
+    call before_take
+    test eax, eax
+    jnz 1f
+    mov eax, 1                  # no task named after all: the launch goes on
+    EPILOGUE
+1:  call before_run
+    EPILOGUE
+
+# before_take() -> eax 1 with the next before task's name in rs_task (NUL-terminated), 0 at the end
+before_take:
+    lea rdi, [rip + rs_steps]
+    lea rsi, [rip + rs_stepoff]
+    lea rdx, [rip + rs_task]
+    jmp steps_take
+
+# steps_take(steps SB, offset*, out SB) -> eax 1 with the next name of "A | B | C" from *offset in out
+#   (NUL-terminated) and *offset after it, 0 at the end
+steps_take:
+    PROLOGUE 16
+    mov [rsp], rsi
+    mov [rsp + 8], rdx
+    mov r12, [rdi + SB_ptr]
+    mov r13, [rdi + SB_len]
+    mov rbx, [rsi]
+1:  cmp rbx, r13                # past spaces and bars
+    jae 8f
+    movzx eax, byte ptr [r12 + rbx]
+    cmp eax, ' '
+    je 11f
+    cmp eax, '|'
+    je 11f
+    test eax, eax
+    jz 8f
+    jmp 2f
+11: inc rbx
+    jmp 1b
+2:  mov r14, rbx                # the name, up to the next bar
+3:  cmp r14, r13
+    jae 4f
+    movzx eax, byte ptr [r12 + r14]
+    cmp eax, '|'
+    je 4f
+    test eax, eax
+    jz 4f
+    inc r14
+    jmp 3b
+4:  mov rax, [rsp]
+    mov [rax], r14
+    mov rdx, r14
+41: cmp rdx, rbx                # without trailing spaces
+    jbe 8f
+    cmp byte ptr [r12 + rdx - 1], ' '
+    jne 42f
+    dec rdx
+    jmp 41b
+42: sub rdx, rbx
+    mov rdi, [rsp + 8]
+    lea rsi, [r12 + rbx]
+    call sb_set_x
+    mov rdi, [rsp + 8]          # NUL-terminated, the NUL not counted
+    xor esi, esi
+    call sb_push_byte
+    mov rax, [rsp + 8]
+    dec qword ptr [rax + SB_len]
+    mov eax, 1
+    EPILOGUE
+8:  mov rax, [rsp]
+    mov [rax], r13
+    xor eax, eax
+    EPILOGUE
+
+# dbgx_after_run(cstr "A | B"): a session ended: its after tasks, each when the one before ends well
+FN dbgx_after_run
+    PROLOGUE
+    mov rbx, rdi
+    lea rdi, [rip + af_steps]
+    mov rsi, rbx
+    call sb_set_cstr_x
+    mov qword ptr [rip + af_off], 0
+    call after_next
+    EPILOGUE
+
+# after_next(): the next after task, if any
+after_next:
+    PROLOGUE
+    lea rdi, [rip + af_steps]
+    lea rsi, [rip + af_off]
+    lea rdx, [rip + af_task]
+    call steps_take
+    test eax, eax
+    jz 9f
+    mov rdi, [rip + af_task + SB_ptr]
+    call dcfg_task
+    test eax, eax
+    jz 1f
+    js 9f
+    mov edi, 1
+    call lt_go
+    jmp 9f
+1:  mov rdi, [rip + af_task + SB_ptr]
+    lea rsi, [rip + after_done]
+    xor edx, edx
+    call tasks_run_named
+9:  EPILOGUE
+
+# ---- launch.ini's own tasks (task = shell | node | python): run in a terminal tab (term_run)
+
+# lt_go(after) -> eax 1 when g_lt_pgm started or waits for the approval (once a session: a project's
+#   launch.ini may come from anyone), 0 when it could not start; its end comes to before_done (or
+#   after_done for an after task)
+lt_go:
+    PROLOGUE
+    mov [rip + lt_after], edi
+    cmp dword ptr [rip + lt_ok], 0
+    jne 1f
+    lea rdi, [rip + .Lq_lt]
+    mov rsi, [rip + g_lt_cmd + SB_ptr]
+    lea rdx, [rip + .Lb_ltrun]
+    lea rcx, [rip + lt_approved]
+    call app_confirm
+    lea rdi, [rip + lt_denied]
+    call app_confirm_cancel
+    mov eax, 1
+    EPILOGUE
+1:  call lt_start
+    EPILOGUE
+
+# lt_start() -> eax 1 when the program started
+lt_start:
+    PROLOGUE
+    mov eax, [rip + rs_gen]
+    cmp dword ptr [rip + lt_after], 0
+    je 1f
+    or eax, 0x80000000
+1:  mov r8d, eax
+    lea rdi, [rip + g_lt_pgm]
+    mov rsi, [rip + g_lt_title + SB_ptr]
+    mov edx, TK_TASK
+    lea rcx, [rip + lt_exit]
+    call term_run
+    xor ecx, ecx
+    test rax, rax
+    setg cl
+    mov eax, ecx
+    EPILOGUE
+
+# lt_approved(): Run in the approval: launch.ini's tasks run without asking again this session
+lt_approved:
+    PROLOGUE
+    mov dword ptr [rip + lt_ok], 1
+    call lt_start
+    test eax, eax
+    jnz 9f
+    mov edi, TASK_FAILED
+    call lt_result
+9:  EPILOGUE
+
+# lt_denied(): Cancel in the approval: the task fails
+lt_denied:
+    PROLOGUE
+    mov edi, TASK_FAILED
+    call lt_result
+    EPILOGUE
+
+# lt_exit(cookie, TERM, event, code): the task's program started, ended or could not start
+lt_exit:
+    PROLOGUE
+    cmp edx, TE_STARTED
+    je 9f
+    cmp edx, TE_CLOSED
+    je 9f
+    mov eax, TASK_FAILED
+    cmp edx, TE_EXIT
+    jne 1f
+    test ecx, ecx
+    jnz 1f
+    mov eax, TASK_DONE
+1:  mov r12d, eax
+    test edi, edi
+    jns 2f
+    xor edi, edi                # an after task
+    mov esi, r12d
+    call after_done
+    jmp 9f
+2:  mov esi, r12d
+    call before_done
+9:  EPILOGUE
+
+# lt_result(TASK_*): the pending task's end, as lt_exit would report it
+lt_result:
+    PROLOGUE
+    mov esi, edi
+    cmp dword ptr [rip + lt_after], 0
+    je 1f
+    xor edi, edi
+    call after_done
+    EPILOGUE
+1:  mov edi, [rip + rs_gen]
+    call before_done
+    EPILOGUE
+
+# after_done(cookie, TASK_DONE | TASK_FAILED): an after task ended: the next one when it went well
+after_done:
+    sub rsp, 8
+    cmp esi, TASK_DONE
+    jne 1f
+    call after_next
+1:  add rsp, 8
+    ret
+
+# before_run() -> eax 1 when rs_task started (its end comes to before_done), 0 with g_dstart_msg
+before_run:
+    PROLOGUE
     lea rdi, [rip + rs_line]
     lea rsi, [rip + .Lm_before]
     call sb_set_cstr_x
     lea rdi, [rip + rs_line]
-    mov rsi, rbx
+    mov rsi, [rip + rs_task + SB_ptr]
     call sb_push_cstr
     xor edi, edi
     mov esi, DCON_INFO
     mov rdx, [rip + rs_line + SB_ptr]
     mov rcx, [rip + rs_line + SB_len]
     call dcon_line
-    lea rdi, [rip + rs_task]
-    mov rsi, rbx
-    call sb_set_cstr_x
     mov dword ptr [rip + rs_state], 3
-    inc dword ptr [rip + rs_gen]
-    mov rdi, rbx
+    mov rdi, [rip + rs_task + SB_ptr]   # launch.ini's own task of that name first (dcfg_task)
+    call dcfg_task
+    test eax, eax
+    jz 2f
+    js 3f
+    xor edi, edi
+    call lt_go
+    test eax, eax
+    jnz 8f
+    mov dword ptr [rip + rs_state], 0
+    lea rcx, [rip + .Lm_ltfailed]
+    mov [rip + g_dstart_msg], rcx
+    xor eax, eax
+    EPILOGUE
+3:  mov dword ptr [rip + rs_state], 0
+    lea rcx, [rip + g_dcfg_err]
+    mov [rip + g_dstart_msg], rcx
+    xor eax, eax
+    EPILOGUE
+2:  mov rdi, [rip + rs_task + SB_ptr]
     lea rsi, [rip + before_done]
     mov edx, [rip + rs_gen]     # its end is ignored once this launch is abandoned
     call tasks_run_named
@@ -475,9 +756,37 @@ before_done:
     mov dword ptr [rip + rs_state], 0
     cmp esi, TASK_DONE
     jne 1f
-    call dap_start_after_before
+    call before_take            # the next task, else the launch
+    test eax, eax
+    jz 13f
+    call before_run
+    test eax, eax
+    jnz 9f
+    mov rdi, [rip + g_dstart_msg]   # it could not start: the launch is abandoned
+    call dap_error
     EPILOGUE
-1:  # it failed: the user decides (Debug Anyway or Cancel), the launch waiting meanwhile
+13: call dap_start_after_before
+    EPILOGUE
+1:  # it failed: beforeFails = stop abandons the launch, launch goes on with it; else (ask) the user
+    #   decides (Debug Anyway or Cancel), the launch waiting meanwhile
+    mov dword ptr [rip + rs_state], 4
+    mov rdi, [rip + g_lc_bfails + SB_ptr]
+    mov rsi, [rip + g_lc_bfails + SB_len]
+    lea rdx, [rip + .Lw_stop]
+    call str_eq_cstr
+    test eax, eax
+    jz 11f
+    call before_cancel
+    EPILOGUE
+11: mov rdi, [rip + g_lc_bfails + SB_ptr]
+    mov rsi, [rip + g_lc_bfails + SB_len]
+    lea rdx, [rip + .Lw_launch]
+    call str_eq_cstr
+    test eax, eax
+    jz 12f
+    call before_anyway
+    EPILOGUE
+12:
     mov dword ptr [rip + rs_state], 4
     lea rdi, [rip + rs_line]
     mov rsi, [rip + rs_task + SB_ptr]
@@ -663,6 +972,8 @@ FN dbgx_reply
     test r12d, r12d
     jnz .Lrr_go
     lea rdi, [rip + .Lm_badanswer]
+    call rs_owner_fail
+    lea rdi, [rip + .Lm_badanswer]
     call dap_error
     jmp 8f
 .Lrr_go:
@@ -676,6 +987,8 @@ FN dbgx_reply
     call str_starts_x
     test eax, eax
     jz 1f
+    lea rdi, [rip + dap_m_cancelled]
+    call rs_owner_fail
     xor edi, edi
     mov esi, DCON_INFO
     lea rdx, [rip + .Lm_cancelled]
@@ -697,6 +1010,8 @@ FN dbgx_reply
     lea rdi, [rip + rs_line]
     xor esi, esi
     call sb_push_byte
+    mov rdi, [rip + rs_line + SB_ptr]
+    call rs_owner_fail
     mov rdi, [rip + rs_line + SB_ptr]
     call dap_error
 8:  mov dword ptr [rip + g_dirty], 1
@@ -902,6 +1217,11 @@ sb_set_cstr_x:
 .Lm_feat: .asciz "the extension does not answer debug-resolve (feature debug not agreed)"
 .Lm_unsent: .asciz "the debugger's extension could not be asked to prepare the launch"
 .Lm_before: .asciz "Running the prelaunch task "
+.Lq_lt: .asciz "Run a task from launch.ini?"
+.Lb_ltrun: .asciz "Run"
+.Lm_ltfailed: .asciz "the configuration's before task could not start"
+.Lw_stop: .asciz "stop"
+.Lw_launch: .asciz "launch"
 .Lm_notask: .asciz "the configuration's before task is not a task (or more than one task has that name)"
 .Lm_taskbusy: .asciz "the tasks are busy: the before task could not start"
 .Lm_taskfailed_q: .asciz "The prelaunch task failed"
@@ -919,6 +1239,7 @@ dbgx_v_debug_stop: .asciz "debug-stop"
 .Le_unknown_stop: .asciz "unknown debug-stop needs the debug feature"
 .Le_not_yours: .asciz "refused not a session you started"
 .Le_type: .asciz "refused the configuration's type is not one of your debuggers"
+.Le_missing: .asciz "missing no installed extension provides a debugger of that type"
 .Le_window: .asciz "refused not within 10 s of one of your commands"
 .Le_toobig: .asciz "toobig 8 sessions"
 .Le_toobig_sp: .asciz " toobig 8 sessions"

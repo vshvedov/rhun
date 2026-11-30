@@ -41,3 +41,4 @@ b.odd
 c.gry
 d.pln
 model.type
+newsletter.mjml

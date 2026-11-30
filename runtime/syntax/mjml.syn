@@ -1,0 +1,12 @@
+name = MJML
+files = *.mjml
+icon = html orange
+block = <!-- -->
+string = "
+string = '
+markup = yes
+functions = no
+numbers = no
+operators = no
+region = {{{ }}} preproc multiline
+region = {{ }} preproc multiline

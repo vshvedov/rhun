@@ -1,0 +1,9 @@
+<mjml>
+  <!-- a comment -->
+  <mj-head>
+    <mj-title>{{PreviewText}}</mj-title>
+  </mj-head>
+  <mj-body background-color='#f4f4f4'>
+    <mj-text font-size="16px">Hello {{{ name }}}</mj-text>
+  </mj-body>
+</mjml>

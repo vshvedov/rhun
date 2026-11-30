@@ -830,6 +830,25 @@ raw text \
 4444444444 2
 '''
 444 0
+== mjml.syn
+<mjml>
+9eeee9 0
+  <!-- a comment -->
+00666666666666666666 0
+  <mj-head>
+009eeeeeee9 0
+    <mj-title>{{PreviewText}}</mj-title>
+00009eeeeeeee9aaaaaaaaaaaaaaa99eeeeeeee9 0
+  </mj-head>
+0099eeeeeee9 0
+  <mj-body background-color='#f4f4f4'>
+009eeeeeee0dddddddddddddddd94444444449 0
+    <mj-text font-size="16px">Hello {{{ name }}}</mj-text>
+00009eeeeeee0ddddddddd94444449000000aaaaaaaaaaaa99eeeeeee9 0
+  </mj-body>
+0099eeeeeee9 0
+</mjml>
+99eeee9 0
 == mojo.syn
 #!/usr/bin/env mojo
 6666666666666666666 0
@@ -1419,7 +1438,7 @@ endif
 11111 0
 call Greet('World')
 1111033333944444449 0
-checked 128 grammars
+checked 129 grammars
 Makefile -> Makefile (parsed 1)
 a.py -> Python (parsed 2)
 b.py -> Python (parsed 2)
@@ -1521,3 +1540,4 @@ v.mod -> V (parsed 85)
 model.type -> Genotype (parsed 86)
 genotype.toml -> TOML (parsed 87)
 model.type.bak -> plain (parsed 87)
+newsletter.mjml -> MJML (parsed 88)

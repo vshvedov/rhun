@@ -99,3 +99,4 @@ v.mod
 model.type
 genotype.toml
 model.type.bak
+newsletter.mjml

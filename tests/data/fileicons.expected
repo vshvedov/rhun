@@ -41,4 +41,5 @@ b.odd default grey
 c.gry config grey
 d.pln shell grey
 model.type code purple
+newsletter.mjml html orange
 labels 1 3 6

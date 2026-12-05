@@ -81,6 +81,17 @@ question about unsaved files when closing or quitting ask the same; Vim's `:wq` 
 Overwrite, and `:wa` leaves read-only files unsaved. In a folder that takes no new file, a save fails
 as any other.
 
+**Auto save** in Settings > Files writes edited files without Ctrl+S. It is off by default. Turn it
+on with `auto_save = true` under `[files]`: `auto_save_delay` (3,000 ms by default, 250–30,000)
+saves a file that long after its last edit, so a pause shows the change to hot reload or a build
+watcher without saving half-typed text on a clock. With **Save on focus loss** (`auto_save_on_focus`,
+on) a file is also written as soon as the editor or the window loses focus, for example when you
+switch to the browser. Both work together; either one can be the only trigger. Auto save is silent:
+no toast, just the tab's unsaved mark going away. It uses the same save as Ctrl+S — format on save,
+code actions on save and extensions still run — and never asks a question: untitled files, read-only
+files and files changed on disk are left unsaved. Use **Revert File** to discard a change that was
+auto-saved.
+
 ## Talk to Claude Code
 
 rhun talks to Claude Code from the agents panel. It runs the `claude` you have installed, one

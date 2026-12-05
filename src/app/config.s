@@ -59,6 +59,10 @@ cfg_format_on_save: .long 0
 cfg_format_save_timeout: .long 2000
 .globl cfg_save_actions_timeout
 cfg_save_actions_timeout: .long 2000
+.globl cfg_auto_save, cfg_auto_save_delay, cfg_auto_save_on_focus
+cfg_auto_save: .long 0           # [files] auto_save: off by default
+cfg_auto_save_delay: .long 3000  # [files] auto_save_delay: debounce in ms
+cfg_auto_save_on_focus: .long 1  # [files] auto_save_on_focus: save on editor/window blur
 cfg_scroll_past_end: .long 1
 cfg_smooth_caret: .long 1
 cfg_restore_session: .long 1
@@ -1039,6 +1043,9 @@ g_settings:
     SETTING .Ls_files, format_on_save_timeout, ST_INT, cfg_format_save_timeout, 250, 30000, 250, 0, "Formatting wait (ms)", "Save without formatting when this wait expires."
     SETTING .Ls_files, code_actions_on_save, ST_STR, cfg_save_actions, 0, 0, 0, 0, "Code actions before saving", "Source kinds, such as source.organizeImports source.fixAll. Empty disables them."
     SETTING .Ls_files, code_actions_on_save_timeout, ST_INT, cfg_save_actions_timeout, 250, 30000, 250, 0, "Code actions wait (ms)", "Total wait for source actions before continuing to formatting and saving."
+    SETTING .Ls_files, auto_save, ST_BOOL, cfg_auto_save, 0, 1, 1, 0, "Auto save", "Write edited files without Ctrl+S: after a pause, and when focus leaves the editor."
+    SETTING .Ls_files, auto_save_delay, ST_INT, cfg_auto_save_delay, 250, 30000, 250, 0, "Auto save delay (ms)", "How long after the last edit Auto save waits before writing."
+    SETTING .Ls_files, auto_save_on_focus, ST_BOOL, cfg_auto_save_on_focus, 0, 1, 1, 0, "Save on focus loss", "Also save when the editor or window loses focus, such as switching to the browser."
     SETTING .Ls_files, restore_session, ST_BOOL, cfg_restore_session, 0, 1, 1, 0, "Restore open files", "Reopen the files from the last session of a project."
     SETTING .Ls_files, restore_project, ST_BOOL, cfg_restore_project, 0, 1, 1, 0, "Reopen last project", "Reopen the project you closed with when no file or folder is given."
     SETTING .Ls_files, exclude, ST_STR, cfg_exclude, 0, 0, 0, 0, "Hidden in explorer", "Space separated names the explorer skips."

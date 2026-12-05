@@ -141,10 +141,28 @@ FN save_start
 8:  mov eax, 1
     EPILOGUE
 .Lss_error:
+    test r12d, SAVE_QUIET
+    jnz 1f
     lea rdi, [rip + .Lfailed]
     call app_toast
-    mov rax, -1
+1:  mov rax, -1
     EPILOGUE
+
+# save_pending(doc) -> eax 1 when a managed save for this document is already queued. Auto save
+# skips those: the queue coalesces by document id, and OR-ing a quiet flag into a user's Save
+# would silence its toast.
+FN save_pending
+    mov rax, [rip + save_head]
+1:  test rax, rax
+    jz 2f
+    cmp [rax + SJ_doc], rdi
+    je 3f
+    mov rax, [rax + SJ_next]
+    jmp 1b
+2:  xor eax, eax
+    ret
+3:  mov eax, 1
+    ret
 
 # Actual write, with permission checked at commit time. Exactly one after-save notification.
 save_commit:
@@ -164,6 +182,7 @@ save_commit:
 2:  test rax, rax
     js 4f
     mov rdi, rbx
+    mov rsi, r12
     call app_after_save
     call app_update_title
     xor eax, eax
@@ -176,9 +195,11 @@ save_commit:
     call remote_save_later
     mov rax, -1
     EPILOGUE
-41: lea rdi, [rip + .Lfailed]
+41: test r12d, SAVE_QUIET
+    jnz 42f
+    lea rdi, [rip + .Lfailed]
     call app_toast
-    mov rax, -1
+42: mov rax, -1
     EPILOGUE
 
 # Only the head can own a request. Clearing the ID also makes late responses harmless.
@@ -316,6 +337,14 @@ FN save_reply
 8:  xor eax, eax
     EPILOGUE
 
+# save_job_toast(job, cstr): a quiet auto save writes without reporting on screen.
+FN save_job_toast
+    test qword ptr [rdi + SJ_flags], SAVE_QUIET
+    jnz 1f
+    mov rdi, rsi
+    jmp app_toast
+1:  ret
+
 FN save_tick
     PROLOGUE
     mov rbx, [rip + save_head]
@@ -395,8 +424,9 @@ FN save_tick
     mov qword ptr [rbx + SJ_state], 1
     mov rdi, rax
     call ext_start
-    lea rdi, [rip + .Lformatting]
-    call app_toast
+    lea rsi, [rip + .Lformatting]
+    mov rdi, rbx
+    call save_job_toast
 .Lst_wait:
     call time_ms
     cmp rax, [rbx + SJ_deadline]
@@ -483,10 +513,11 @@ FN save_tick
     mov r13, rax
     test rax, rax
     js 2f
-    mov rdi, [rbx + SJ_warning]
-    test rdi, rdi
+    mov rsi, [rbx + SJ_warning]
+    test rsi, rsi
     jz 2f
-    call app_toast
+    mov rdi, rbx
+    call save_job_toast
 2:  mov rdi, rbx
     mov rsi, r13
     call save_finish

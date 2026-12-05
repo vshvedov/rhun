@@ -5,6 +5,7 @@
 .equ SAVE_READONLY, 1
 .equ SAVE_BYPASS, 2
 .equ SAVE_INTENT, 4
+.equ SAVE_QUIET, 8               # auto save: write but show no toast
 .equ SAVE_CANCELLED, -2
 .equ SAVE_SUPERSEDED, -3
 

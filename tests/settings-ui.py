@@ -36,7 +36,8 @@ BOOLS = {
                # editor presentation
                'folding inline_complete color_swatches highlight_occurrences code_lens inlay_hints '
                'semantic_highlighting'),
-    'files': 'trim_trailing_whitespace final_newline format_on_save restore_session restore_project',
+    'files': ('trim_trailing_whitespace final_newline format_on_save auto_save auto_save_on_focus '
+              'restore_session restore_project'),
     'agents': ('claude codex grok opencode ctrl_enter_sends scroll_on_send timestamps focus_view '
                'attach_selection attach_open_file respect_gitignore autosave continue_after_restart'),   # phase 4 tasks
     'claude': ('chat allow_bypass_permissions prompt_suggestions use_terminal ide '   #   7, 8, 10; p6b; phase 5:
@@ -47,6 +48,7 @@ BOOLS = {
 }
 INTS = {
     ('files', 'format_on_save_timeout'): (250, 30000, 250),
+    ('files', 'auto_save_delay'): (250, 30000, 250),
     ('files', 'code_actions_on_save_timeout'): (250, 30000, 250),
     ('ui', 'scale'): (.5, 3., .1), ('ui', 'font_size'): (9, 24, 1),
     ('ui', 'sidebar_width'): (140, 600, 10), ('ui', 'agents_width'): (240, 900, 10),

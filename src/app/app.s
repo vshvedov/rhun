@@ -2090,10 +2090,12 @@ ask_readonly_named:
     call app_confirm
     EPILOGUE
 
-# app_after_save(doc): re-detect language, config reload, explorer refresh
+# app_after_save(doc, flags): re-detect language, config reload, explorer refresh. A quiet auto
+# save still does all of it (including reloading a config file saved in rhun), without the toast.
 FN app_after_save
     PROLOGUE
     mov rbx, rdi
+    mov r12d, esi
     inc qword ptr [rbx + DOC_saves]
     mov rdi, rbx
     call doc_language
@@ -2101,9 +2103,11 @@ FN app_after_save
     jne 1f
     mov rdi, rbx
     call app_detect_lang
-1:  lea rdi, [rip + .Lsaved]
+1:  test r12d, SAVE_QUIET
+    jnz 11f
+    lea rdi, [rip + .Lsaved]
     call app_toast
-    call explorer_refresh
+11: call explorer_refresh
     mov rdi, rbx
     call git_doc_saved
     # saving the config file applies it right away
@@ -2364,7 +2368,12 @@ FN app_on_focus
     call viewpic_window_focus
     mov edi, [rsp]
     call keys_chord_cancel
-    # files may have changed while away
+    mov edi, [rsp]
+    test edi, edi
+    jnz 11f
+    call autosave_window_focus
+    mov edi, [rsp]
+11: # files may have changed while away
     test edi, edi
     jz 1f
     call git_touch
@@ -2960,6 +2969,7 @@ timeout_fns:
     .quad wsym_timeout          # and the symbol query's debounce (wsym.s)
     .quad ext_provider_timeout
     .quad save_timeout
+    .quad autosave_timeout       # auto save: debounce after the last edit
     .quad uproc_timeout
     .quad agent_conn_timeout    # agents: connections to their programs (agent_conn.s)
     .quad agent_drv_timeout     # agents: sessions rhun drives (agent_drv.s)
@@ -2991,6 +3001,7 @@ FN app_tick
     call ws_difftab_tick        # wsedit: diff tabs follow their sides
     call ws_linked_tick         # wsedit: linked editing asks where the cursor rests
     call save_tick
+    call autosave_tick           # auto save: idle debounce and focus loss
     call ext_options_apply
     call watch_tick
     call tip_tick

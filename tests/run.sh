@@ -148,6 +148,7 @@ python3 tests/tasks.py || fail=1           # tasks and terminals: the tasks feat
 python3 tests/new-window.py || fail=1
 python3 tests/file-launch.py || fail=1
 python3 tests/readonly-save.py || fail=1
+python3 tests/auto-save.py || fail=1
 python3 tests/save.py || fail=1
 python3 tests/save-actions.py || fail=1
 python3 tests/reopen-tab.py || fail=1
